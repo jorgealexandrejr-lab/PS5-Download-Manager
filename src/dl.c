@@ -19,16 +19,37 @@
 #define MAX_DL        64
 #define MAX_SEG       256                   /* room to split with 64 connections */
 #define MIN_SPLIT     (1024LL * 1024)       /* a split leaves at least this much to each side */
-#define BUF_SIZE_2M   (2 * 1024 * 1024)     /* 2 MiB writes for <= 32 workers (64 MB max RAM) */
-#define BUF_SIZE_1M   (1024 * 1024)         /* 1 MiB writes for > 32 workers (64 MB max RAM) */
-#define MAX_TRIES     6                     /* failures in a row before a connection gives up */
-#define MAX_ROUNDS    2                     /* rounds of connections with no progress before failing */
-#define SPACE_MARGIN  (16LL * 1024 * 1024)
-#define DEFAULT_CONNS 32
+#define BUF_SIZE_2M    (2 * 1024 * 1024)    /* 2 MiB writes for <= 32 workers (64 MB max RAM) */
+#define BUF_SIZE_1M    (1024 * 1024)        /* 1 MiB writes for > 32 workers (64 MB max RAM) */
+#define SEQ_CHUNK_SIZE (4LL * 1024 * 1024)  /* 4 MiB ordered chunks for USB/exFAT sequential mode */
+#define SEQ_MAX_CONNS  16                   /* max 16 * 4 MiB = 64 MiB RAM for USB/exFAT mode */
+#define MAX_TRIES      6                    /* failures in a row before a connection gives up */
+#define MAX_ROUNDS     2                    /* rounds of connections with no progress before failing */
+#define SPACE_MARGIN   (16LL * 1024 * 1024)
+#define DEFAULT_CONNS  32
 
 enum { ST_QUEUED, ST_RUNNING, ST_PAUSED, ST_DONE, ST_FAILED };
 static const char *const k_state[] = { "queued", "running", "paused", "done", "failed" };
 enum { STOP_NONE, STOP_PAUSE, STOP_CANCEL, STOP_SHUTDOWN, STOP_FATAL };
+enum { SLOT_FREE, SLOT_TODO, SLOT_BUSY, SLOT_READY, SLOT_FLUSHING };
+
+typedef struct {
+    long long off, len;
+    int state;
+    char *buf;
+} seq_slot_t;
+
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int win;
+    int head;
+    int assigned;
+    int flushing;
+    long long write_off;
+    long long next_off;
+    seq_slot_t slots[SEQ_MAX_CONNS];
+} seq_ctl_t;
 
 typedef struct {
     long long start, pos, end;  /* end is inclusive, -1 while the size is unknown */
@@ -74,6 +95,7 @@ struct dl {
     char werr[192];
     int fd;
     size_t buf_size;
+    seq_ctl_t *seq;
     worker_t w[DL_MAX_CONNS];
 };
 
@@ -550,6 +572,277 @@ static void *worker_main(void *arg)
     return NULL;
 }
 
+/* ---------------------------------------------------------------- USB/exFAT sequential engine */
+
+static int is_usb_nonsparse(const char *dir)
+{
+#ifdef __PROSPERO__
+    return fs_is_external(dir);
+#else
+    return fs_is_external(dir) || strstr(dir, "/usb") != NULL || strstr(dir, "/ext") != NULL;
+#endif
+}
+
+static seq_ctl_t *seq_create(int win, long long start_off)
+{
+    if (win < 1) win = 1;
+    if (win > SEQ_MAX_CONNS) win = SEQ_MAX_CONNS;
+    seq_ctl_t *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->cond, NULL);
+    s->win = win;
+    s->write_off = start_off;
+    s->next_off = start_off;
+    return s;
+}
+
+static void seq_reset_round(seq_ctl_t *s, long long start_off)
+{
+    pthread_mutex_lock(&s->lock);
+    s->head = 0;
+    s->assigned = 0;
+    s->flushing = 0;
+    s->write_off = start_off;
+    s->next_off = start_off;
+    for (int i = 0; i < s->win; i++) s->slots[i].state = SLOT_FREE;
+    pthread_mutex_unlock(&s->lock);
+}
+
+static void seq_wake(seq_ctl_t *s)
+{
+    pthread_mutex_lock(&s->lock);
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+}
+
+static void seq_destroy(seq_ctl_t *s)
+{
+    if (!s) return;
+    for (int i = 0; i < s->win; i++) free(s->slots[i].buf);
+    pthread_cond_destroy(&s->cond);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+}
+
+static int seq_acquire(dl_t *d, seq_ctl_t *s, int *out_slot, char **out_buf, long long *out_off, long long *out_len)
+{
+    pthread_mutex_lock(&s->lock);
+    for (;;) {
+        if (d->stop || s->write_off >= d->size) {
+            pthread_mutex_unlock(&s->lock);
+            return 0;
+        }
+        /* 1. Re-claim lowest-offset failed slot first so the head never stalls */
+        for (int step = 0; step < s->assigned; step++) {
+            int i = (s->head + step) % s->win;
+            if (s->slots[i].state == SLOT_TODO) {
+                s->slots[i].state = SLOT_BUSY;
+                *out_slot = i;
+                *out_buf = s->slots[i].buf;
+                *out_off = s->slots[i].off;
+                *out_len = s->slots[i].len;
+                pthread_mutex_unlock(&s->lock);
+                return 1;
+            }
+        }
+        /* 2. Allocate next sequential chunk if window has room */
+        if (s->assigned < s->win && s->next_off < d->size) {
+            int i = (s->head + s->assigned) % s->win;
+            if (!s->slots[i].buf) {
+                s->slots[i].buf = malloc(SEQ_CHUNK_SIZE);
+                if (!s->slots[i].buf) {
+                    pthread_mutex_unlock(&s->lock);
+                    pthread_mutex_lock(&g_lock);
+                    snprintf(d->error, sizeof(d->error), "out of memory");
+                    d->stop = STOP_FATAL;
+                    pthread_mutex_unlock(&g_lock);
+                    seq_wake(s);
+                    return 0;
+                }
+            }
+            long long off = s->next_off;
+            long long len = d->size - off;
+            if (len > SEQ_CHUNK_SIZE) len = SEQ_CHUNK_SIZE;
+            s->next_off += len;
+            s->assigned++;
+            s->slots[i].off = off;
+            s->slots[i].len = len;
+            s->slots[i].state = SLOT_BUSY;
+            *out_slot = i;
+            *out_buf = s->slots[i].buf;
+            *out_off = off;
+            *out_len = len;
+            pthread_mutex_unlock(&s->lock);
+            return 1;
+        }
+        /* 3. Window full (waiting for head chunk to finish and flush) */
+        pthread_cond_wait(&s->cond, &s->lock);
+    }
+}
+
+static void seq_release_todo(seq_ctl_t *s, int slot)
+{
+    pthread_mutex_lock(&s->lock);
+    if (s->slots[slot].state == SLOT_BUSY) s->slots[slot].state = SLOT_TODO;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+}
+
+static void seq_mark_ready_and_flush(dl_t *d, seq_ctl_t *s, int slot)
+{
+    pthread_mutex_lock(&s->lock);
+    s->slots[slot].state = SLOT_READY;
+    if (s->flushing) {
+        pthread_mutex_unlock(&s->lock);
+        return;
+    }
+    s->flushing = 1;
+    while (s->assigned > 0 && s->slots[s->head].state == SLOT_READY && !d->stop) {
+        int h = s->head;
+        char *wbuf = s->slots[h].buf;
+        long long woff = s->slots[h].off;
+        long long wlen = s->slots[h].len;
+        s->slots[h].state = SLOT_FLUSHING;
+        pthread_mutex_unlock(&s->lock);
+
+        int wok = write_at(d, wbuf, wlen, woff);
+        if (wok) {
+            pthread_mutex_lock(&g_lock);
+            d->seg[0].pos = woff + wlen;
+            d->done = woff + wlen;
+            pthread_mutex_unlock(&g_lock);
+        }
+
+        pthread_mutex_lock(&s->lock);
+        if (!wok) {
+            s->slots[h].state = SLOT_TODO;
+            break;
+        }
+        s->slots[h].state = SLOT_FREE;
+        s->write_off = woff + wlen;
+        s->head = (s->head + 1) % s->win;
+        s->assigned--;
+        pthread_cond_broadcast(&s->cond);
+    }
+    s->flushing = 0;
+    if (d->stop || s->write_off >= d->size) pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+}
+
+static int work_seq_slot(worker_t *w, char *buf, long long off, long long len)
+{
+    dl_t *d = w->d;
+    long long pos = 0;
+    int fails = 0, use_original = 0;
+    while (pos < len) {
+        if (d->stop) return 0;
+        long long req_start = off + pos;
+        long long req_end = off + len - 1;
+        http_info_t info;
+        int ignored_range = 0;
+        const char *url = use_original ? d->resolved_url : d->final_url;
+        http_conn_t *c = http_get_ex(url, req_start, req_end, d->insecure, &d->opts, &info, NULL, 0);
+        if (c && (info.status != 206 || info.range_start != req_start)) {
+            http_close(c);
+            c = NULL;
+            ignored_range = 1;
+            snprintf(info.error, sizeof(info.error), "the server ignored the range (HTTP %d)", info.status);
+        }
+        if (!c) {
+            if (info.status == 403 && !use_original && strcmp(d->resolved_url, d->final_url)) {
+                use_original = 1;
+                continue;
+            }
+            int limit = ignored_range || info.status == 403 || info.status == 429 || info.status == 503 ||
+                        info.status == 509;
+            pthread_mutex_lock(&g_lock);
+            int others = d->active;
+            pthread_mutex_unlock(&g_lock);
+            if (limit && others > 0) {
+                pthread_mutex_lock(&g_lock);
+                d->refused++;
+                snprintf(d->werr, sizeof(d->werr), "%s", info.error);
+                pthread_mutex_unlock(&g_lock);
+                log_line("dl %d: connection %d refused (%s); going on with %d", d->id, w->idx + 1, info.error, others);
+                return 0;
+            }
+            set_werr(d, info.error);
+            if (++fails >= MAX_TRIES) {
+                log_line("dl %d: connection %d gave up after %d tries: %s", d->id, w->idx + 1, fails, info.error);
+                return 0;
+            }
+            log_line("dl %d: connection %d try %d failed: %s", d->id, w->idx + 1, fails, info.error);
+            backoff(d, fails < 5 ? 1 << fails : 30);
+            continue;
+        }
+
+        pthread_mutex_lock(&g_lock);
+        w->conn = c;
+        d->active++;
+        if (d->active > d->accepted) d->accepted = d->active;
+        pthread_mutex_unlock(&g_lock);
+
+        long long got = 0;
+        int broken = 0;
+        while (pos < len) {
+            int n = d->stop ? 0 : http_read(c, buf + pos, (size_t)(len - pos));
+            if (n > 0) {
+                pos += n;
+                got += n;
+                pthread_mutex_lock(&g_lock);
+                d->recv += n;
+                pthread_mutex_unlock(&g_lock);
+                throttle_bytes(d, n);
+            } else {
+                if (n < 0) broken = 1;
+                break;
+            }
+        }
+
+        pthread_mutex_lock(&g_lock);
+        w->conn = NULL;
+        d->active--;
+        pthread_mutex_unlock(&g_lock);
+        http_close(c);
+
+        if (d->stop) return 0;
+        if (pos >= len) return 1;
+        if (got > 0) fails = 0;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "the connection %s", broken ? "failed while reading" : "was closed early");
+        set_werr(d, msg);
+        if (++fails >= MAX_TRIES) {
+            log_line("dl %d: connection %d gave up: %s", d->id, w->idx + 1, msg);
+            return 0;
+        }
+        backoff(d, 1);
+    }
+    return 1;
+}
+
+static void *seq_worker_main(void *arg)
+{
+    worker_t *w = arg;
+    dl_t *d = w->d;
+    seq_ctl_t *s = d->seq;
+    log_thread_name(w->name);
+    while (!d->stop) {
+        int slot = -1;
+        char *buf = NULL;
+        long long off = 0, len = 0;
+        if (!seq_acquire(d, s, &slot, &buf, &off, &len)) break;
+        if (work_seq_slot(w, buf, off, len)) {
+            seq_mark_ready_and_flush(d, s, slot);
+        } else {
+            seq_release_todo(s, slot);
+            break;
+        }
+    }
+    __atomic_store_n(&w->finished, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
 /* ---------------------------------------------------------------- one download */
 
 static int complete_locked(const dl_t *d)
@@ -719,9 +1012,26 @@ static void run(dl_t *d)
             log_line("dl %d: pre-size skipped (%s)", d->id, strerror(errno));
     }
 
-    /* 3. Segments: one per connection, none under 1 MiB */
+    /* 3. Segments (or ordered sequential chunk mode on USB/exFAT to prevent multi-GB zero-fill stalls) */
+    int seq_mode = ranges && size > 0 && d->conns > 1 && is_usb_nonsparse(d->dir) && (restart || d->nseg <= 1);
+    int seq_workers = 0;
+    if (seq_mode) {
+        seq_workers = d->conns > SEQ_MAX_CONNS ? SEQ_MAX_CONNS : d->conns;
+        long long rem_chunks = (size - d->done + SEQ_CHUNK_SIZE - 1) / SEQ_CHUNK_SIZE;
+        if (rem_chunks < 1) rem_chunks = 1;
+        if (seq_workers > rem_chunks) seq_workers = (int)rem_chunks;
+        d->seq = seq_create(seq_workers, d->done);
+        if (!d->seq) seq_mode = 0;
+    }
+
     pthread_mutex_lock(&g_lock);
-    if (d->nseg == 0) {
+    if (seq_mode) {
+        d->nseg = 1;
+        d->seg[0].start = 0;
+        d->seg[0].pos = d->done;
+        d->seg[0].end = size - 1;
+        d->seg[0].owner = -1;
+    } else if (d->nseg == 0) {
         int n = 1;
         if (ranges && size > 0) {
             n = d->conns;
@@ -739,22 +1049,31 @@ static void run(dl_t *d)
     d->werr[0] = 0;
     d->buf_size = d->conns <= 32 ? BUF_SIZE_2M : BUF_SIZE_1M;
     pthread_mutex_unlock(&g_lock);
+    if (seq_mode)
+        log_line("dl %d: USB/exFAT sequential mode: %d connection(s), %lld MiB chunks", d->id, seq_workers,
+                 SEQ_CHUNK_SIZE / (1024LL * 1024));
     save_part(d);
 
     /* 4. Connections, in rounds */
     long long done_at_start = d->done, last_save = now_ms();
     d->recv = d->done;
     long long samples_t[8], samples_b[8];
-    int ns = 0, rounds_idle = 0, nworkers = ranges ? d->conns : 1;
+    int ns = 0, rounds_idle = 0, nworkers = seq_mode ? seq_workers : (ranges ? d->conns : 1);
     for (;;) {
         long long round_start_done = d->done;
+        if (seq_mode) {
+            seq_reset_round(d->seq, d->done);
+            pthread_mutex_lock(&g_lock);
+            d->recv = d->done;
+            pthread_mutex_unlock(&g_lock);
+        }
         for (int i = 0; i < nworkers; i++) {
             worker_t *w = &d->w[i];
             memset(w, 0, sizeof(*w));
             w->d = d;
             w->idx = i;
             snprintf(w->name, sizeof(w->name), "dl%d.%d", d->id % 100, i + 1);
-            w->started = thread_start(&w->th, worker_main, w, w->name);
+            w->started = thread_start(&w->th, seq_mode ? seq_worker_main : worker_main, w, w->name);
             if (!w->started) w->finished = 1;
         }
         for (;;) {
@@ -763,8 +1082,10 @@ static void run(dl_t *d)
             int alive = 0;
             for (int i = 0; i < nworkers; i++)
                 if (!__atomic_load_n(&d->w[i].finished, __ATOMIC_ACQUIRE)) alive++;
+            int stopped = 0;
             pthread_mutex_lock(&g_lock);
-            if (d->stop) {
+            stopped = d->stop;
+            if (stopped) {
                 for (int i = 0; i < nworkers; i++)
                     if (d->w[i].conn) http_abort(d->w[i].conn);
             }
@@ -780,6 +1101,7 @@ static void run(dl_t *d)
                 d->speed = (double)(samples_b[ns - 1] - samples_b[0]) * 1000.0 / (double)(samples_t[ns - 1] - samples_t[0]);
             if (now > t_start) d->avg = (double)(d->recv - done_at_start) * 1000.0 / (double)(now - t_start);
             pthread_mutex_unlock(&g_lock);
+            if (stopped && d->seq) seq_wake(d->seq);
             if (now - last_save >= 2000) {
                 save_part(d);
                 last_save = now;
@@ -797,9 +1119,14 @@ static void run(dl_t *d)
         if (rounds_idle >= MAX_ROUNDS) break;
         nworkers = ranges ? (accepted > 0 ? accepted : 1) : 1;
         if (nworkers > d->conns) nworkers = d->conns;
+        if (seq_mode && nworkers > d->seq->win) nworkers = d->seq->win;
         log_line("dl %d: round ended with work left (%s); again with %d connection(s)", d->id,
                  d->werr[0] ? d->werr : "no error", nworkers);
         backoff(d, rounds_idle ? 5 : 1);
+    }
+    if (d->seq) {
+        seq_destroy(d->seq);
+        d->seq = NULL;
     }
 
     /* 5. The outcome */

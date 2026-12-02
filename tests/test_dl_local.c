@@ -415,6 +415,59 @@ static void test_dl_add_outside_roots_refused(void)
     check(!id && !bad, "folder outside the roots and non-http links refused");
 }
 
+static int file_matches_at(const char *dir, const char *name, int seed)
+{
+    char path[600];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    long long i = 0;
+    int c, ok = 1;
+    while ((c = fgetc(f)) != EOF) {
+        if ((unsigned char)c != byte_at(i, seed)) ok = 0;
+        i++;
+    }
+    fclose(f);
+    return ok && i == FILE_SIZE;
+}
+
+static void test_dl_usb_sequential_mode(void)
+{
+    char usb_dir[320], url[128], err[192], fpath[600];
+    snprintf(usb_dir, sizeof(usb_dir), "%s/usb0", g_root);
+    mkdir(usb_dir, 0777);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/files/usbgame.bin", g_port);
+
+    /* Multi-connection sequential download with mid-stream cuts */
+    server(1, 0, 2, 100);
+    int id = dl_add(url, usb_dir, "", 8, 0, err, sizeof(err));
+    view_t v = wait_for(id, 0);
+    check(!strcmp(v.state, "done") && file_matches_at(usb_dir, v.name, 0),
+          "usb sequential: 8 conns + cuts, exact byte match");
+    check(v.accepted >= 2, "usb sequential: used multiple parallel connections");
+    snprintf(fpath, sizeof(fpath), "%s/%s", usb_dir, v.name);
+    dl_remove(id);
+    unlink(fpath);
+
+    /* Pause and resume in USB sequential mode */
+    server(1, 0, 0, 2500);
+    id = dl_add(url, usb_dir, "", 2, 0, err, sizeof(err));
+    wait_for(id, 4 * 1024 * 1024);
+    dl_pause(id);
+    wait_state(id, "paused");
+    view_t paused = view(id);
+    check(!strcmp(paused.state, "paused") && paused.done >= 4 * 1024 * 1024 && paused.done < FILE_SIZE,
+          "usb sequential: paused cleanly mid-file");
+    server(1, 0, 0, 0);
+    dl_resume(id);
+    v = wait_for(id, 0);
+    check(!strcmp(v.state, "done") && file_matches_at(usb_dir, v.name, 0),
+          "usb sequential: resumed and exact byte match");
+    snprintf(fpath, sizeof(fpath), "%s/%s", usb_dir, v.name);
+    dl_remove(id);
+    unlink(fpath);
+}
+
 int main(void)
 {
     char tmpl[] = "/tmp/ps5dm_dl_XXXXXX";
@@ -443,6 +496,7 @@ int main(void)
     test_dl_file_changed_on_server_starts_over();
     test_dl_cancel_deletes_temporary_files();
     test_dl_add_outside_roots_refused();
+    test_dl_usb_sequential_mode();
     dl_stop();
 
     char cmd[400];
