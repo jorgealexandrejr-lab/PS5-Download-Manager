@@ -33,6 +33,15 @@ int fs_name_ok(const char *name);
 /* Copies name with the characters exFAT refuses replaced by '_'. */
 void fs_clean_name(const char *name, char *out, size_t n);
 
+/* 1 when filename ends with a supported archive extension (.zip, .7z, .rar, .tar, .tgz, .tar.gz, .tar.xz, .txz). */
+int fs_is_archive(const char *name);
+
+/* 1 when filename ends with .pkg or .fpkg (case-insensitive). */
+int fs_is_pkg(const char *name);
+
+/* 1 when path is on an external USB/ext drive (/mnt/usb* or /mnt/ext*). */
+int fs_is_external(const char *path);
+
 /* {"roots":[{path,free,total}]} of the mounted roots. */
 void fs_roots_json(jb_t *b);
 
@@ -50,6 +59,21 @@ int fs_paste(int move, const char *const *paths, int n, const char *to, char *er
 
 /* Starts a job deleting paths, folders with what is inside. Returns 0 with err set. */
 int fs_delete(const char *const *paths, int n, char *err, size_t errn);
+
+/* Starts a job extracting an archive file into folder to (NULL/"" extracts into the archive's folder).
+ * If delete_after is non-zero, deletes the archive after successful extraction. Returns 0 with err set. */
+int fs_extract(const char *path, const char *to, int delete_after, char *err, size_t errn);
+
+/* Starts a job computing MD5 and SHA-256 of a file. Returns 0 with err set. */
+int fs_hash(const char *path, char *err, size_t errn);
+
+/* Starts a job installing a .pkg/.fpkg via PS5 libSceAppInstUtil.
+ * If the PKG is on internal storage (/data/...), deletes it after install succeeds.
+ * If the PKG is on USB/external storage (/mnt/usb* or /mnt/ext*), never deletes it. */
+int fs_install_pkg(const char *path, char *err, size_t errn);
+
+/* 1 when any file job is currently running. */
+int fs_job_running(void);
 
 /* Asks the running job to stop. A cancelled copy removes what it wrote. */
 void fs_job_cancel(void);

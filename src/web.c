@@ -4,6 +4,7 @@
 #include "http.h"
 #include "json.h"
 #include "log.h"
+#include "settings.h"
 #include "ui_text.h"
 #include "util.h"
 #include "version.h"
@@ -63,7 +64,6 @@ static void respond_json(int fd, int code, jb_t *b)
     else respond(fd, code, "application/json", NULL, b->buf, b->len);
 }
 
-/* {"ok":true} or {"ok":false,"error":"..."} */
 static void respond_result(int fd, int ok, const char *err)
 {
     jb_t b;
@@ -79,7 +79,6 @@ static void respond_result(int fd, int ok, const char *err)
     jb_free(&b);
 }
 
-/* The value of key in a query string, URL-decoded */
 static int query_get(const char *query, const char *key, char *out, size_t cap)
 {
     size_t klen = strlen(key);
@@ -115,6 +114,8 @@ static void send_state(int fd)
     jb_printf(&b, "{\"version\":\"%s\",\"build\":%d,\"lang\":\"%s\",\"uptime\":%lld,\"roots_loaded\":%d,\"address\":", PSDM_VERSION,
               PSDM_BUILD, ui_lang_code(), (now_ms() - g_web.started) / 1000, http_roots_loaded());
     jb_str(&b, address);
+    jb_printf(&b, ",\"settings\":");
+    settings_json(&b);
     jb_printf(&b, ",");
     dl_state_json(&b);
     jb_printf(&b, ",");
@@ -148,7 +149,6 @@ static void send_log(int fd, const char *query)
     respond(fd, 200, "text/plain; charset=utf-8", extra, buf, got);
 }
 
-/* The strings of a JSON array of strings, copied into one block; returns how many */
 static int string_list(const char *arr, char ***out)
 {
     const char *p = arr, *item;
@@ -175,21 +175,73 @@ static void free_list(char **list, int n)
 
 static void api_downloads(int fd, const char *method, const char *rest, const char *body)
 {
-    /* static: one request at a time, and a link can be long */
+    /* static: one request at a time on the single web thread */
     static char url[HTTP_URL_MAX];
-    char err[192] = "", dir[FS_PATH_MAX], name[256];
+    static char dir[FS_PATH_MAX];
+    static http_req_opts_t opts;
+    char err[192] = "", name[256] = "";
     if (!rest[0]) {
         if (strcmp(method, "POST") != 0) {
             respond(fd, 400, "text/plain", NULL, "use POST", 8);
             return;
         }
-        if (!json_str(body, "url", url, sizeof(url)) || !json_str(body, "dir", dir, sizeof(dir))) {
+        if (!json_str(body, "dir", dir, sizeof(dir))) {
+            respond_result(fd, 0, "dir is required");
+            return;
+        }
+        memset(&opts, 0, sizeof(opts));
+        json_str(body, "referer", opts.referer, sizeof(opts.referer));
+        json_str(body, "cookie", opts.cookie, sizeof(opts.cookie));
+        json_str(body, "auth", opts.auth, sizeof(opts.auth));
+        json_str(body, "user_agent", opts.user_agent, sizeof(opts.user_agent));
+        int conns = (int)json_num(body, "connections", 0);
+        int insecure = json_bool(body, "insecure", 1);
+        int auto_ex = json_bool(body, "auto_extract", 0);
+        int del_arc = json_bool(body, "delete_after_extract", 0);
+        int auto_pkg = json_bool(body, "auto_install_pkg", 0);
+
+        const char *urls_arr = json_get(body, "urls");
+        if (urls_arr && *urls_arr == '[') {
+            int ids[64], added = 0;
+            const char *p = urls_arr, *item;
+            while (p && added < 64 && (p = json_next(p, &item)) != NULL) {
+                if (!json_str_at(item, url, sizeof(url)) || !url[0]) continue;
+                int id = dl_add_ex(url, dir, "", conns, insecure, &opts, auto_ex, del_arc, auto_pkg, err, sizeof(err));
+                if (!id) {
+                    if (added == 0) {
+                        jb_t b;
+                        jb_init(&b);
+                        jb_printf(&b, "{\"ok\":false,\"error\":");
+                        jb_str(&b, err);
+                        jb_printf(&b, "}");
+                        respond_json(fd, 400, &b);
+                        jb_free(&b);
+                        return;
+                    }
+                    continue;
+                }
+                ids[added++] = id;
+            }
+            if (added == 0) {
+                respond_result(fd, 0, "no valid URLs provided");
+                return;
+            }
+            jb_t b;
+            jb_init(&b);
+            jb_printf(&b, "{\"ok\":true,\"id\":%d,\"added\":%d,\"ids\":[", ids[0], added);
+            for (int i = 0; i < added; i++) jb_printf(&b, "%s%d", i ? "," : "", ids[i]);
+            jb_printf(&b, "]}");
+            respond_json(fd, 200, &b);
+            jb_free(&b);
+            return;
+        }
+
+        if (!json_str(body, "url", url, sizeof(url))) {
             respond_result(fd, 0, "url and dir are required");
             return;
         }
         json_str(body, "name", name, sizeof(name));
-        int id = dl_add(url, dir, name, (int)json_num(body, "connections", 0), json_bool(body, "insecure", 1), err,
-                        sizeof(err));
+        int id = dl_add_ex(url, dir, name, conns, insecure, &opts, auto_ex, del_arc, auto_pkg, err, sizeof(err));
         if (!id) {
             jb_t b;
             jb_init(&b);
@@ -202,7 +254,7 @@ static void api_downloads(int fd, const char *method, const char *rest, const ch
         }
         jb_t b;
         jb_init(&b);
-        jb_printf(&b, "{\"ok\":true,\"id\":%d}", id);
+        jb_printf(&b, "{\"ok\":true,\"id\":%d,\"added\":1}", id);
         respond_json(fd, 200, &b);
         jb_free(&b);
         return;
@@ -229,7 +281,8 @@ static void api_downloads(int fd, const char *method, const char *rest, const ch
 
 static void api_fs(int fd, const char *method, const char *rest, const char *query, const char *body)
 {
-    char err[192] = "", path[FS_PATH_MAX], name[256], to[FS_PATH_MAX], op[16];
+    static char path[FS_PATH_MAX], to[FS_PATH_MAX];
+    char err[192] = "", name[256], op[16];
     jb_t b;
     jb_init(&b);
     if (!strcmp(rest, "roots")) {
@@ -262,6 +315,18 @@ static void api_fs(int fd, const char *method, const char *rest, const char *que
         int ok = fs_delete((const char *const *)list, n, err, sizeof(err));
         free_list(list, n);
         respond_result(fd, ok, err);
+    } else if (!strcmp(rest, "extract")) {
+        to[0] = 0;
+        json_str(body, "to", to, sizeof(to));
+        int del = json_bool(body, "delete_after", 0);
+        int ok = json_str(body, "path", path, sizeof(path)) && fs_extract(path, to, del, err, sizeof(err));
+        respond_result(fd, ok, err[0] ? err : "path is required");
+    } else if (!strcmp(rest, "hash")) {
+        int ok = json_str(body, "path", path, sizeof(path)) && fs_hash(path, err, sizeof(err));
+        respond_result(fd, ok, err[0] ? err : "path is required");
+    } else if (!strcmp(rest, "install_pkg")) {
+        int ok = json_str(body, "path", path, sizeof(path)) && fs_install_pkg(path, err, sizeof(err));
+        respond_result(fd, ok, err[0] ? err : "path is required");
     } else if (!strcmp(rest, "job/cancel")) {
         fs_job_cancel();
         respond_result(fd, 1, NULL);
@@ -271,7 +336,51 @@ static void api_fs(int fd, const char *method, const char *rest, const char *que
     jb_free(&b);
 }
 
-/* Reads the request: head, then a body of Content-Length bytes. Returns the head length or 0. */
+static void api_settings(int fd, const char *method, const char *body)
+{
+    char err[192] = "";
+    jb_t b;
+    jb_init(&b);
+    if (!strcmp(method, "GET")) {
+        settings_json(&b);
+        respond_json(fd, 200, &b);
+    } else if (!strcmp(method, "POST")) {
+        if (!settings_update_json(body, err, sizeof(err))) {
+            respond_result(fd, 0, err);
+        } else {
+            jb_printf(&b, "{\"ok\":true,\"settings\":");
+            settings_json(&b);
+            jb_printf(&b, "}");
+            respond_json(fd, 200, &b);
+        }
+    } else {
+        respond(fd, 400, "text/plain", NULL, "use GET or POST", 15);
+    }
+    jb_free(&b);
+}
+
+static void api_favorites_toggle(int fd, const char *method, const char *body)
+{
+    static char path[FS_PATH_MAX];
+    char err[192] = "";
+    if (strcmp(method, "POST") != 0) {
+        respond(fd, 400, "text/plain", NULL, "use POST", 8);
+        return;
+    }
+    int added = 0;
+    if (!json_str(body, "path", path, sizeof(path)) || !settings_toggle_favorite(path, &added, err, sizeof(err))) {
+        respond_result(fd, 0, err[0] ? err : "path is required");
+        return;
+    }
+    jb_t b;
+    jb_init(&b);
+    jb_printf(&b, "{\"ok\":true,\"added\":%s,\"settings\":", added ? "true" : "false");
+    settings_json(&b);
+    jb_printf(&b, "}");
+    respond_json(fd, 200, &b);
+    jb_free(&b);
+}
+
 static size_t read_request(int fd, char *head, char **body)
 {
     size_t n = 0;
@@ -307,9 +416,6 @@ static size_t read_request(int fd, char *head, char **body)
     return head_len;
 }
 
-/* The API can delete files, so only our own page may call it. A request another site's page makes
- * carries that site's Origin. The host must be an address or localhost, so that a name pointed at
- * the console (DNS rebinding) is not taken for our page. */
 static int from_our_page(const char *head)
 {
     char host[128], origin[160], ours[160];
@@ -354,6 +460,10 @@ static void handle(int fd)
         send_state(fd);
     } else if (!strcmp(target, "/api/log")) {
         send_log(fd, query);
+    } else if (!strcmp(target, "/api/settings")) {
+        api_settings(fd, method, body);
+    } else if (!strcmp(target, "/api/favorites/toggle")) {
+        api_favorites_toggle(fd, method, body);
     } else if (!strncmp(target, "/api/downloads", 14) && (target[14] == 0 || target[14] == '/')) {
         api_downloads(fd, method, target[14] ? target + 15 : "", body);
     } else if (!strncmp(target, "/api/fs/", 8)) {
@@ -381,7 +491,7 @@ static int open_listener(int quiet)
     int bound = 0;
     for (int tries = 0; tries < 20 && !bound; tries++) {
         bound = bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0;
-        if (!bound) usleep(250000);  /* a copy being replaced still holds the port */
+        if (!bound) usleep(250000);
     }
     if (!bound || listen(fd, 16) != 0) {
         if (!quiet) log_line("web: cannot listen on port %d (%s)", g_web.port, strerror(errno));
@@ -401,8 +511,6 @@ static void *server(void *arg)
         int c = r > 0 ? accept(g_web.fd, NULL, NULL) : -1;
         if (c < 0) {
             if (errno == EINTR || errno == EAGAIN) continue;
-            /* Rest mode closes the payload's sockets: OmniPad's dashboard stayed refused after the
-             * console woke until the socket was opened again (PS5, 27 Oct) */
             log_line("web: listening socket lost (%s), reopening", strerror(errno));
             close(g_web.fd);
             g_web.fd = -1;

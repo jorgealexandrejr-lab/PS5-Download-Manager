@@ -2,6 +2,8 @@
 #include "fs.h"
 #include "http.h"
 #include "log.h"
+#include "resolver.h"
+#include "settings.h"
 #include "ui_text.h"
 #include "util.h"
 
@@ -17,9 +19,8 @@
 #define MAX_DL        64
 #define MAX_SEG       256                   /* room to split with 64 connections */
 #define MIN_SPLIT     (1024LL * 1024)       /* a split leaves at least this much to each side */
-/* Bytes gathered before each write: writing every small read capped a PS5 downloader near 8 MB/s,
- * 1 MiB writes reached 137 MB/s (ps5-patchdl issue 17, PS5 13.60, Oct) */
-#define BUF_SIZE      (1024 * 1024)
+#define BUF_SIZE_2M   (2 * 1024 * 1024)     /* 2 MiB writes for <= 32 workers (64 MB max RAM) */
+#define BUF_SIZE_1M   (1024 * 1024)         /* 1 MiB writes for > 32 workers (64 MB max RAM) */
 #define MAX_TRIES     6                     /* failures in a row before a connection gives up */
 #define MAX_ROUNDS    2                     /* rounds of connections with no progress before failing */
 #define SPACE_MARGIN  (16LL * 1024 * 1024)
@@ -49,10 +50,13 @@ typedef struct {
 struct dl {
     int used, id;
     char url[HTTP_URL_MAX];
+    char resolved_url[HTTP_URL_MAX];
     char final_url[HTTP_URL_MAX];
     char dir[FS_PATH_MAX];
     char name[256];
+    http_req_opts_t opts;
     int conns, insecure;
+    int auto_extract, delete_after_extract, auto_install_pkg;
     int state;
     char error[192];
     int cert_error;
@@ -69,6 +73,7 @@ struct dl {
     volatile int stop;
     char werr[192];
     int fd;
+    size_t buf_size;
     worker_t w[DL_MAX_CONNS];
 };
 
@@ -82,6 +87,11 @@ static pthread_t g_sched;
 static pthread_t g_runner;
 static int g_runner_busy, g_runner_joinable;
 static dl_t *g_runner_dl;
+
+/* Token bucket for optional global speed limit */
+static pthread_mutex_t g_rate_lock = PTHREAD_MUTEX_INITIALIZER;
+static long long g_rate_window_ms;
+static long long g_rate_bytes;
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -151,9 +161,36 @@ static char *read_file(const char *path)
     return buf;
 }
 
+static void throttle_bytes(dl_t *d, long long n)
+{
+    long long lim = settings_speed_limit();
+    if (lim <= 0) return;
+    for (;;) {
+        if (d->stop) return;
+        long long sleep_for = 0;
+        pthread_mutex_lock(&g_rate_lock);
+        long long now = now_ms();
+        if (g_rate_window_ms == 0 || now - g_rate_window_ms >= 250) {
+            g_rate_window_ms = now;
+            g_rate_bytes = 0;
+        }
+        long long budget = lim / 4;
+        if (budget < 16384) budget = 16384;
+        if (g_rate_bytes < budget) {
+            g_rate_bytes += n;
+            pthread_mutex_unlock(&g_rate_lock);
+            return;
+        }
+        sleep_for = 250 - (now - g_rate_window_ms);
+        pthread_mutex_unlock(&g_rate_lock);
+        if (sleep_for < 10) sleep_for = 10;
+        if (sleep_for > 250) sleep_for = 250;
+        sleep_ms((int)sleep_for);
+    }
+}
+
 /* ---------------------------------------------------------------- saved state */
 
-/* queue.json: the list. Called with g_lock held. */
 static void save_queue_locked(void)
 {
     jb_t b;
@@ -171,8 +208,18 @@ static void save_queue_locked(void)
         jb_str(&b, d->dir);
         jb_printf(&b, ",\"name\":");
         jb_str(&b, d->name);
-        jb_printf(&b, ",\"conns\":%d,\"insecure\":%d,\"state\":\"%s\",\"size\":%lld,\"done\":%lld,\"error\":", d->conns,
-                  d->insecure, k_state[st], d->size, d->done);
+        jb_printf(&b, ",\"referer\":");
+        jb_str(&b, d->opts.referer);
+        jb_printf(&b, ",\"cookie\":");
+        jb_str(&b, d->opts.cookie);
+        jb_printf(&b, ",\"auth\":");
+        jb_str(&b, d->opts.auth);
+        jb_printf(&b, ",\"user_agent\":");
+        jb_str(&b, d->opts.user_agent);
+        jb_printf(&b, ",\"conns\":%d,\"insecure\":%d,\"auto_extract\":%d,\"delete_after_extract\":%d,\"auto_install_pkg\":%d,"
+                  "\"state\":\"%s\",\"size\":%lld,\"done\":%lld,\"error\":",
+                  d->conns, d->insecure, d->auto_extract, d->delete_after_extract, d->auto_install_pkg, k_state[st],
+                  d->size, d->done);
         jb_str(&b, d->error);
         jb_printf(&b, ",\"cert_error\":%d}", d->cert_error);
         first = 0;
@@ -184,7 +231,6 @@ static void save_queue_locked(void)
     g_dirty = 0;
 }
 
-/* <name>.part.json: what is done. Built under g_lock, written outside it. */
 static void save_part(dl_t *d)
 {
     jb_t b;
@@ -260,8 +306,15 @@ static void load_queue(void)
         if (d->id <= 0 || !json_str(item, "url", d->url, sizeof(d->url)) || !json_str(item, "dir", d->dir, sizeof(d->dir)))
             continue;
         json_str(item, "name", d->name, sizeof(d->name));
+        json_str(item, "referer", d->opts.referer, sizeof(d->opts.referer));
+        json_str(item, "cookie", d->opts.cookie, sizeof(d->opts.cookie));
+        json_str(item, "auth", d->opts.auth, sizeof(d->opts.auth));
+        json_str(item, "user_agent", d->opts.user_agent, sizeof(d->opts.user_agent));
         d->conns = (int)json_num(item, "conns", DEFAULT_CONNS);
         d->insecure = json_bool(item, "insecure", 0);
+        d->auto_extract = json_bool(item, "auto_extract", 0);
+        d->delete_after_extract = json_bool(item, "delete_after_extract", 0);
+        d->auto_install_pkg = json_bool(item, "auto_install_pkg", 0);
         d->size = json_num(item, "size", -1);
         d->done = json_num(item, "done", 0);
         json_str(item, "error", d->error, sizeof(d->error));
@@ -282,8 +335,6 @@ static void load_queue(void)
 
 /* ---------------------------------------------------------------- workers */
 
-/* A segment for worker idx: one nobody works on, or the second half of the largest one left.
- * Returns its index or -1. Called with g_lock held. */
 static int acquire_locked(dl_t *d, int idx)
 {
     for (int i = 0; i < d->nseg; i++) {
@@ -329,7 +380,6 @@ static void set_werr(dl_t *d, const char *msg)
     pthread_mutex_unlock(&g_lock);
 }
 
-/* Waits sec seconds, or less when the download is stopped. */
 static void backoff(dl_t *d, int sec)
 {
     for (int i = 0; i < sec * 10 && !d->stop; i++) sleep_ms(100);
@@ -355,9 +405,7 @@ static int write_at(dl_t *d, const char *buf, long long len, long long off)
     return 1;
 }
 
-/* Downloads one segment until it is done, the server refuses or it fails too often.
- * Returns 1 when it may take another segment, 0 when this worker should stop. */
-static int work_segment(worker_t *w, int si, char *buf)
+static int work_segment(worker_t *w, int si, char *buf, size_t buf_sz)
 {
     dl_t *d = w->d;
     int fails = 0, use_original = 0;
@@ -370,8 +418,9 @@ static int work_segment(worker_t *w, int si, char *buf)
 
         http_info_t info;
         int ignored_range = 0;
-        const char *url = use_original ? d->url : d->final_url;
-        http_conn_t *c = http_get(url, d->ranges ? pos : -1, d->ranges ? end : -1, d->insecure, &info, NULL, 0);
+        const char *url = use_original ? d->resolved_url : d->final_url;
+        http_conn_t *c = http_get_ex(url, d->ranges ? pos : -1, d->ranges ? end : -1, d->insecure, &d->opts, &info,
+                                     NULL, 0);
         if (c && d->ranges && (info.status != 206 || info.range_start != pos)) {
             http_close(c);
             c = NULL;
@@ -379,8 +428,7 @@ static int work_segment(worker_t *w, int si, char *buf)
             snprintf(info.error, sizeof(info.error), "the server ignored the range (HTTP %d)", info.status);
         }
         if (!c) {
-            /* A signed redirect target can expire: go through the pasted link again */
-            if (info.status == 403 && !use_original && strcmp(d->url, d->final_url)) {
+            if (info.status == 403 && !use_original && strcmp(d->resolved_url, d->final_url)) {
                 use_original = 1;
                 continue;
             }
@@ -415,28 +463,26 @@ static int work_segment(worker_t *w, int si, char *buf)
         if (d->active > d->accepted) d->accepted = d->active;
         pthread_mutex_unlock(&g_lock);
 
-        /* Reads gather in buf and are written in one go when it is full, when the segment ends
-         * and when the connection stops. The segment's pos (what the state file calls done) moves
-         * only when bytes are on disk. */
         long long got = 0, at = pos;
         size_t fill = 0;
         int ended = 0, broken = 0, seg_done = 0;
         while (!seg_done) {
-            int n = d->stop ? 0 : http_read(c, buf + fill, BUF_SIZE - fill);
+            int n = d->stop ? 0 : http_read(c, buf + fill, buf_sz - fill);
             if (n > 0) {
                 fill += (size_t)n;
                 pthread_mutex_lock(&g_lock);
                 d->recv += n;
                 pthread_mutex_unlock(&g_lock);
+                throttle_bytes(d, n);
             }
             if (n == 0 && !d->stop) ended = 1;
             if (n < 0) broken = 1;
-            if (fill == BUF_SIZE || n <= 0) {
+            if (fill == buf_sz || n <= 0) {
                 pthread_mutex_lock(&g_lock);
                 long long e = d->seg[si].end;
                 pthread_mutex_unlock(&g_lock);
                 long long k = (long long)fill;
-                if (e >= 0 && at + k - 1 > e) k = e - at + 1;  /* split off while reading */
+                if (e >= 0 && at + k - 1 > e) k = e - at + 1;
                 if (k > 0 && !write_at(d, buf, k, at)) break;
                 if (k > 0) {
                     pthread_mutex_lock(&g_lock);
@@ -457,7 +503,6 @@ static int work_segment(worker_t *w, int si, char *buf)
         d->active--;
         long long p = d->seg[si].pos, e = d->seg[si].end;
         if (ended && e < 0) {
-            /* No size from the server: the end of the body is the end of the file */
             d->seg[si].end = p - 1;
             d->size = p;
             e = p - 1;
@@ -469,7 +514,6 @@ static int work_segment(worker_t *w, int si, char *buf)
 
         if (got > 0) fails = 0;
         if (!d->ranges) {
-            /* Without ranges a cut connection starts over */
             pthread_mutex_lock(&g_lock);
             d->done -= d->seg[si].pos - d->seg[si].start;
             d->seg[si].pos = d->seg[si].start;
@@ -492,13 +536,14 @@ static void *worker_main(void *arg)
     worker_t *w = arg;
     dl_t *d = w->d;
     log_thread_name(w->name);
-    char *buf = malloc(BUF_SIZE);
+    size_t buf_sz = d->buf_size ? d->buf_size : BUF_SIZE_1M;
+    char *buf = malloc(buf_sz);
     if (!buf) log_line("dl %d: connection %d has no memory for its buffer", d->id, w->idx + 1);
     while (buf && !d->stop) {
         pthread_mutex_lock(&g_lock);
         int si = acquire_locked(d, w->idx);
         pthread_mutex_unlock(&g_lock);
-        if (si < 0 || !work_segment(w, si, buf)) break;
+        if (si < 0 || !work_segment(w, si, buf, buf_sz)) break;
     }
     free(buf);
     __atomic_store_n(&w->finished, 1, __ATOMIC_RELEASE);
@@ -531,7 +576,6 @@ static void fail(dl_t *d, const char *msg, int cert)
     notify_ps5(ui_text(UI_DL_FAILED), name);
 }
 
-/* A name for the file that is free in its folder and among the other downloads there */
 static void pick_name(dl_t *d, const char *wanted)
 {
     char clean[256], cand[256], path[FS_PATH_MAX + 300];
@@ -567,7 +611,6 @@ static void delete_files(const char *dir, const char *name)
     unlink(path);
 }
 
-/* The end of a run that was paused, cancelled or stopped for shutdown */
 static void finish_stopped(dl_t *d, int stop)
 {
     if (stop == STOP_CANCEL) {
@@ -589,7 +632,7 @@ static void finish_stopped(dl_t *d, int stop)
 
 static void run(dl_t *d)
 {
-    char where[300], host[256], msg[192];
+    char where[300], host[256], msg[192], resolved_name[256] = "";
     http_info_t info;
     long long t_start = now_ms();
 
@@ -597,8 +640,13 @@ static void run(dl_t *d)
     host_of(d->url, host, sizeof(host));
     log_line("dl %d: starting %s, %d connection(s)%s", d->id, where, d->conns, d->insecure ? ", certificate not checked" : "");
 
+    /* 0. Resolve supported file-host links (Pixeldrain, Google Drive, MediaFire, Buzzheavier, Gofile, etc.) */
+    resolver_resolve(d->url, d->insecure, &d->opts, d->resolved_url, sizeof(d->resolved_url), resolved_name,
+                     sizeof(resolved_name));
+
     /* 1. Probe: one byte, to learn the size, whether ranges work, and where redirects end */
-    http_conn_t *c = http_get(d->url, 0, 0, d->insecure, &info, d->final_url, sizeof(d->final_url));
+    http_conn_t *c = http_get_ex(d->resolved_url, 0, 0, d->insecure, &d->opts, &info, d->final_url,
+                                 sizeof(d->final_url));
     if (!c) {
         if (d->stop) finish_stopped(d, d->stop);
         else fail(d, info.error, info.cert_error);
@@ -614,10 +662,12 @@ static void run(dl_t *d)
     /* 2. Name, and whether what is on disk can be kept */
     if (!d->name[0]) {
         char wanted[256];
-        if (!info.filename[0] && !http_url_name(d->final_url, wanted, sizeof(wanted)) &&
-            !http_url_name(d->url, wanted, sizeof(wanted)))
+        if (info.filename[0]) snprintf(wanted, sizeof(wanted), "%s", info.filename);
+        else if (resolved_name[0]) snprintf(wanted, sizeof(wanted), "%s", resolved_name);
+        else if (!http_url_name(d->final_url, wanted, sizeof(wanted)) &&
+                 !http_url_name(d->url, wanted, sizeof(wanted)))
             snprintf(wanted, sizeof(wanted), "download");
-        pick_name(d, info.filename[0] ? info.filename : wanted);
+        pick_name(d, wanted);
         log_line("dl %d: file name %s", d->id, d->name);
     }
     char part[FS_PATH_MAX + 300];
@@ -662,6 +712,12 @@ static void run(dl_t *d)
         fail(d, msg, 0);
         return;
     }
+    /* Instant sparse pre-sizing on UFS (/data) to reduce fragmentation; skip on USB/exFAT where
+     * ftruncate can synchronously zero-fill multi-GB files. */
+    if (restart && size > 0 && strncmp(d->dir, "/data", 5) == 0) {
+        if (ftruncate(d->fd, (off_t)size) != 0)
+            log_line("dl %d: pre-size skipped (%s)", d->id, strerror(errno));
+    }
 
     /* 3. Segments: one per connection, none under 1 MiB */
     pthread_mutex_lock(&g_lock);
@@ -681,11 +737,11 @@ static void run(dl_t *d)
     for (int i = 0; i < d->nseg; i++) d->seg[i].owner = -1;
     d->accepted = d->refused = 0;
     d->werr[0] = 0;
+    d->buf_size = d->conns <= 32 ? BUF_SIZE_2M : BUF_SIZE_1M;
     pthread_mutex_unlock(&g_lock);
     save_part(d);
 
-    /* 4. Connections, in rounds: a round that ends with work left and some progress starts another
-     * with as many connections as the server took */
+    /* 4. Connections, in rounds */
     long long done_at_start = d->done, last_save = now_ms();
     d->recv = d->done;
     long long samples_t[8], samples_b[8];
@@ -784,10 +840,23 @@ static void run(dl_t *d)
         d->state = ST_DONE;
         d->speed = 0;
         d->error[0] = 0;
+        int do_extract = d->auto_extract;
+        int del_arc = d->delete_after_extract;
+        int do_pkg = d->auto_install_pkg;
         g_dirty = 1;
         pthread_mutex_unlock(&g_lock);
         log_line("dl %d: done: %s", d->id, final_path);
         notify_ps5(ui_text(UI_DL_DONE), d->name);
+
+        if (do_extract && fs_is_archive(d->name)) {
+            char xerr[192] = "";
+            if (!fs_extract(final_path, d->dir, del_arc, xerr, sizeof(xerr)))
+                log_line("dl %d: auto-extract skipped: %s", d->id, xerr);
+        } else if (do_pkg && fs_is_pkg(d->name)) {
+            char perr[192] = "";
+            if (!fs_install_pkg(final_path, perr, sizeof(perr)))
+                log_line("dl %d: auto-install PKG skipped: %s", d->id, perr);
+        }
         return;
     }
     save_part(d);
@@ -886,7 +955,9 @@ void dl_stop(void)
     pthread_mutex_unlock(&g_lock);
 }
 
-int dl_add(const char *url, const char *dir, const char *name, int conns, int insecure, char *err, size_t errn)
+int dl_add_ex(const char *url, const char *dir, const char *name, int conns, int insecure,
+              const http_req_opts_t *opts, int auto_extract, int delete_after_extract, int auto_install_pkg,
+              char *err, size_t errn)
 {
     char resolved[FS_PATH_MAX], where[300];
     struct stat st;
@@ -919,8 +990,12 @@ int dl_add(const char *url, const char *dir, const char *name, int conns, int in
     snprintf(d->url, sizeof(d->url), "%s", url);
     snprintf(d->dir, sizeof(d->dir), "%s", resolved);
     if (name) snprintf(d->name, sizeof(d->name), "%s", name);
+    if (opts) d->opts = *opts;
     d->conns = conns;
     d->insecure = insecure;
+    d->auto_extract = auto_extract ? 1 : 0;
+    d->delete_after_extract = delete_after_extract ? 1 : 0;
+    d->auto_install_pkg = auto_install_pkg ? 1 : 0;
     d->state = ST_QUEUED;
     d->size = -1;
     d->fd = -1;
@@ -929,8 +1004,14 @@ int dl_add(const char *url, const char *dir, const char *name, int conns, int in
     pthread_mutex_unlock(&g_lock);
     if (name && name[0]) pick_name(d, name);
     http_url_for_log(url, where, sizeof(where));
-    log_line("dl %d: added %s to %s, %d connection(s)", id, where, resolved, conns);
+    log_line("dl %d: added %s to %s, %d connection(s)%s%s", id, where, resolved, conns,
+             auto_extract ? ", auto-extract" : "", auto_install_pkg ? ", auto-install-pkg" : "");
     return id;
+}
+
+int dl_add(const char *url, const char *dir, const char *name, int conns, int insecure, char *err, size_t errn)
+{
+    return dl_add_ex(url, dir, name, conns, insecure, NULL, 0, 0, 0, err, errn);
 }
 
 int dl_pause(int id)
@@ -1017,7 +1098,7 @@ int dl_remove(int id)
         return 0;
     }
     if (d->state == ST_RUNNING) {
-        d->stop = STOP_CANCEL;  /* the runner deletes the files and frees the entry */
+        d->stop = STOP_CANCEL;
         pthread_mutex_unlock(&g_lock);
         log_line("dl %d: cancel asked", id);
         return 1;
@@ -1054,10 +1135,12 @@ void dl_state_json(jb_t *b)
         jb_str(b, d->dir);
         jb_printf(b,
                   ",\"state\":\"%s\",\"size\":%lld,\"done\":%lld,\"speed\":%.0f,\"avg\":%.0f,\"eta\":%lld,\"conns\":%d,"
-                  "\"active\":%d,\"accepted\":%d,\"refused\":%d,\"ranges\":%s,\"insecure\":%s,\"cert_error\":%s,\"error\":",
+                  "\"active\":%d,\"accepted\":%d,\"refused\":%d,\"ranges\":%s,\"insecure\":%s,\"cert_error\":%s,"
+                  "\"auto_extract\":%s,\"auto_install_pkg\":%s,\"error\":",
                   k_state[d->state], d->size, d->done, d->state == ST_RUNNING ? d->speed : 0.0, d->avg, eta, d->conns,
                   d->state == ST_RUNNING ? d->active : 0, d->accepted, d->refused, d->ranges ? "true" : "false",
-                  d->insecure ? "true" : "false", d->cert_error ? "true" : "false");
+                  d->insecure ? "true" : "false", d->cert_error ? "true" : "false",
+                  d->auto_extract ? "true" : "false", d->auto_install_pkg ? "true" : "false");
         jb_str(b, d->state == ST_FAILED ? d->error : "");
         jb_printf(b, "}");
         first = 0;
@@ -1080,4 +1163,18 @@ int dl_busy_path(const char *path)
     }
     pthread_mutex_unlock(&g_lock);
     return busy;
+}
+
+int dl_is_active(void)
+{
+    int active = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_DL; i++) {
+        if (g_dl[i].used && (g_dl[i].state == ST_RUNNING || g_dl[i].state == ST_QUEUED)) {
+            active = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return active;
 }

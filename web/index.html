@@ -25,16 +25,21 @@ header .ver { color: var(--mute); font-size: .8em; font-weight: 400; margin-left
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mute); flex: none; }
 .dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
 nav { display: flex; gap: 4px; padding: 8px 16px 0; max-width: 1100px; margin: 0 auto; }
-nav button { flex: 1; max-width: 220px; border: 0; background: transparent; color: var(--mute); padding: 10px 8px; font: inherit; font-weight: 600;
-  border-bottom: 3px solid transparent; cursor: pointer; }
+nav button { flex: 1; max-width: 220px; border: 0; background: transparent; color: var(--mute); padding: 10px 6px; font: inherit; font-weight: 600;
+  border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
 nav button.sel { color: var(--ink); border-bottom-color: var(--blue); }
 main { max-width: 1100px; margin: 0 auto; padding: 12px 16px 40px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
 h2 { font-size: 1.05em; margin: 0 0 12px; }
 label { display: block; font-weight: 600; font-size: .9em; margin: 10px 0 4px; }
-input[type=text], select, textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+label.chk { display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; margin: 8px 0; }
+label.chk input { width: 19px; height: 19px; margin: 0; flex: none; }
+input[type=text], input[type=number], select, textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 12px; }
-textarea { min-height: 70px; resize: vertical; word-break: break-all; }
+textarea { min-height: 78px; resize: vertical; word-break: break-all; }
+details { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--bg); }
+details summary { cursor: pointer; font-weight: 600; font-size: .9em; color: var(--mute); }
+details[open] summary { color: var(--ink); margin-bottom: 6px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row > .grow { flex: 1; min-width: 0; }
 .btn { font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--soft); color: var(--ink); padding: 9px 14px; border-radius: 10px;
@@ -43,10 +48,15 @@ textarea { min-height: 70px; resize: vertical; word-break: break-all; }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: var(--blue-ink); }
 .btn.danger { color: var(--bad); }
 .btn.small { padding: 6px 10px; font-size: .88em; }
-.btn:focus, nav button:focus, input:focus, select:focus, textarea:focus { outline: 3px solid #ffc43d; outline-offset: 1px; }
+.btn.pill { border-radius: 99px; padding: 4px 11px; font-size: .82em; font-weight: 600; }
+.btn:focus, nav button:focus, input:focus, select:focus, textarea:focus, summary:focus { outline: 3px solid #ffc43d; outline-offset: 1px; }
 .hint { color: var(--mute); font-size: .85em; margin: 4px 0 0; }
 .msg { margin: 10px 0 0; font-size: .9em; }
-.msg.bad, .err { color: var(--bad); } .msg.ok { color: var(--ok); }
+.msg.bad, .err { color: var(--bad); } .msg.ok { color: var(--ok); } .msg.warn { color: var(--warn); }
+.banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; margin-bottom: 12px;
+  background: var(--soft); border: 1px solid var(--warn); color: var(--warn); font-weight: 600; font-size: .92em; }
+.favs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+.favs .lbl { font-size: .8em; color: var(--mute); font-weight: 600; }
 .folder { font-family: ui-monospace, Consolas, monospace; font-size: .9em; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line);
   border-radius: 10px; word-break: break-all; }
 .dl { border-top: 1px solid var(--line); padding: 14px 0; }
@@ -63,7 +73,7 @@ textarea { min-height: 70px; resize: vertical; word-break: break-all; }
 .speed { font-size: 1.25em; font-weight: 800; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .empty { color: var(--mute); text-align: center; padding: 18px 0; }
-.roots { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.roots { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .roots button { text-align: left; }
 .roots small { display: block; font-weight: 400; color: var(--mute); font-size: .8em; }
 .roots .primary small { color: inherit; opacity: .85; }
@@ -78,8 +88,10 @@ textarea { min-height: 70px; resize: vertical; word-break: break-all; }
 .item .ic { width: 22px; text-align: center; flex: none; }
 .item .nm { flex: 1; min-width: 0; word-break: break-all; }
 .item .sz, .item .dt { color: var(--mute); font-size: .85em; white-space: nowrap; }
-@media (max-width: 640px) { .item .dt { display: none; } .stats { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .item .dt { display: none; } .stats { grid-template-columns: 1fr 1fr; } nav button { font-size: .9em; } }
 .job { margin-top: 10px; }
+.hash-box { font-family: ui-monospace, Consolas, monospace; font-size: .82em; padding: 8px 10px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; word-break: break-all; margin: 4px 0 10px; }
 pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 .modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 20; }
 .modal { background: var(--card); border-radius: 16px; border: 1px solid var(--line); padding: 18px; width: 100%; max-width: 560px; max-height: 90vh; overflow: auto; }
@@ -108,10 +120,15 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
 <nav>
   <button id="tab-dl" class="sel" data-t="tab_downloads"></button>
   <button id="tab-fs" data-t="tab_files"></button>
+  <button id="tab-cfg" data-t="tab_settings"></button>
   <button id="tab-log" data-t="tab_log"></button>
 </nav>
 <main>
   <section id="page-dl">
+    <div class="banner" id="rest-banner" hidden>
+      <span class="grow" data-t="rest_banner"></span>
+      <button class="btn small" id="rest-cancel" data-t="cancel"></button>
+    </div>
     <div class="card phone" id="phone-card" hidden>
       <div class="qr" id="qr" aria-hidden="true"></div>
       <div>
@@ -124,14 +141,32 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
       <h2 data-t="new_download"></h2>
       <label for="url" data-t="link"></label>
       <textarea id="url" spellcheck="false" autocomplete="off" data-tp="link_hint"></textarea>
+      <p class="hint" data-t="link_sub"></p>
       <label data-t="folder"></label>
       <div class="row"><div class="folder grow" id="dl-folder"></div><button class="btn" id="pick-folder" data-t="choose"></button></div>
-      <div class="row" style="margin-top:4px">
+      <div class="favs" id="dl-favs"></div>
+      <div class="row" style="margin-top:6px">
         <div class="grow">
           <label for="conns" data-t="connections"></label>
           <select id="conns"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option selected>32</option><option>64</option></select>
         </div>
       </div>
+      <div class="row" style="margin-top:6px;gap:16px">
+        <label class="chk"><input type="checkbox" id="opt-extract"><span data-t="auto_extract"></span></label>
+        <label class="chk"><input type="checkbox" id="opt-del-arc"><span data-t="del_after_extract"></span></label>
+        <label class="chk"><input type="checkbox" id="opt-pkg"><span data-t="auto_install_pkg"></span></label>
+      </div>
+      <details id="adv-box">
+        <summary data-t="adv_headers"></summary>
+        <label for="h-referer">Referer</label>
+        <input type="text" id="h-referer" spellcheck="false" autocomplete="off" placeholder="https://...">
+        <label for="h-cookie">Cookie</label>
+        <input type="text" id="h-cookie" spellcheck="false" autocomplete="off" placeholder="session=...; token=...">
+        <label for="h-auth">Authorization</label>
+        <input type="text" id="h-auth" spellcheck="false" autocomplete="off" placeholder="Bearer ...">
+        <label for="h-ua">User-Agent</label>
+        <input type="text" id="h-ua" spellcheck="false" autocomplete="off" data-tp="ua_hint">
+      </details>
       <div class="row" style="margin-top:12px"><button class="btn primary" id="start" data-t="download"></button></div>
       <p class="msg" id="add-msg" hidden></p>
     </div>
@@ -144,6 +179,7 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
   <section id="page-fs" hidden>
     <div class="card">
       <div class="roots" id="roots"></div>
+      <div class="favs" id="fs-favs" style="margin-bottom:8px"></div>
       <div class="path" id="fs-path"></div>
       <div class="toolbar">
         <button class="btn small" id="fs-up" data-t="up"></button>
@@ -152,9 +188,13 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
         <button class="btn small" id="fs-copy" data-t="copy"></button>
         <button class="btn small" id="fs-cut" data-t="cut"></button>
         <button class="btn small" id="fs-paste"></button>
+        <button class="btn small" id="fs-extract" data-t="extract"></button>
+        <button class="btn small primary" id="fs-install-pkg" data-t="install_pkg"></button>
+        <button class="btn small" id="fs-hash" data-t="calc_hash"></button>
         <button class="btn small danger" id="fs-delete" data-t="delete"></button>
         <button class="btn small" id="fs-all" data-t="select_all"></button>
         <button class="btn small" id="fs-refresh" data-t="refresh"></button>
+        <button class="btn small" id="fs-fav"></button>
         <button class="btn small" id="fs-here" data-t="download_here"></button>
       </div>
       <div class="list" id="fs-list"></div>
@@ -163,6 +203,36 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
         <div class="row"><div class="grow" id="job-text"></div><button class="btn small danger" id="job-cancel" data-t="cancel"></button></div>
         <div class="bar" id="job-bar"><div></div></div>
       </div>
+    </div>
+  </section>
+
+  <section id="page-cfg" hidden>
+    <div class="card">
+      <h2 data-t="cfg_title"></h2>
+      <div class="row">
+        <div class="grow">
+          <label for="cfg-conns" data-t="cfg_conns"></label>
+          <select id="cfg-conns"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option selected>32</option><option>64</option></select>
+        </div>
+        <div class="grow">
+          <label for="cfg-limit" data-t="cfg_limit"></label>
+          <input type="number" id="cfg-limit" min="0" step="1" value="0">
+        </div>
+      </div>
+      <label class="chk" style="margin-top:12px"><input type="checkbox" id="cfg-awake" checked><span data-t="cfg_awake"></span></label>
+      <label class="chk"><input type="checkbox" id="cfg-rest"><span data-t="cfg_rest"></span></label>
+      <label class="chk"><input type="checkbox" id="cfg-extract"><span data-t="cfg_extract"></span></label>
+      <label class="chk"><input type="checkbox" id="cfg-del-arc"><span data-t="cfg_del_arc"></span></label>
+      <label class="chk"><input type="checkbox" id="cfg-pkg"><span data-t="cfg_pkg"></span></label>
+      <div class="row" style="margin-top:14px">
+        <button class="btn primary" id="cfg-save" data-t="save"></button>
+      </div>
+      <p class="msg" id="cfg-msg" hidden></p>
+    </div>
+    <div class="card">
+      <h2 data-t="fav_title"></h2>
+      <p class="hint" data-t="fav_hint" style="margin-bottom:10px"></p>
+      <div id="cfg-favs-list"></div>
     </div>
   </section>
 
@@ -191,32 +261,60 @@ pre.log { margin: 0; max-height: 70vh; overflow: auto; font: 12px/1.4 ui-monospa
 "use strict";
 const I18N = {
   en: {
-    tab_downloads: "Downloads", tab_files: "Files", tab_log: "Log",
-    new_download: "New download", link: "Direct download link", link_hint: "Paste the link here (https://...)",
+    tab_downloads: "Downloads", tab_files: "Files", tab_settings: "Settings", tab_log: "Log",
+    new_download: "New download", link: "Download link(s) or cURL command",
+    link_hint: "Paste 1 link per line (batch) or a cURL command (https://...)",
+    link_sub: "Direct links, Pixeldrain, Gofile, MediaFire, Buzzheavier, Dropbox, GitHub & Google Drive supported automatically.",
     folder: "Save to", choose: "Choose", connections: "Connections",
+    auto_extract: "Auto-extract archive (.zip / .7z / .rar)", del_after_extract: "Delete archive after extracting",
+    auto_install_pkg: "Auto-install PKG (.pkg / .fpkg)",
+    adv_headers: "Advanced headers (Referer / Cookie / Authorization / User-Agent)",
+    ua_hint: "Leave empty to use Chrome User-Agent",
+    curl_parsed: "cURL parsed: URL and headers filled in.",
     download: "Download", downloads: "Downloads", no_downloads: "No downloads yet. Paste a link above.",
-    need_url: "Paste a link first.", need_folder: "Choose a folder first.", added: "Added to the list.",
+    need_url: "Paste at least one link first.", need_folder: "Choose a folder first.",
+    added: "Added to the list.", added_n: "{n} downloads added to the queue.",
     st_queued: "queued", st_running: "downloading", st_paused: "paused", st_done: "done", st_failed: "failed",
     of: "{done} of {size}", unknown_size: "{done} (size unknown)",
     speed: "Speed", average: "Average", left: "Time left", conns: "Connections",
     conns_val: "{active} open of {asked}", conns_accepted: "server took {n}", conns_refused: "{n} refused", no_ranges: "1 (the server cannot split)",
-    saved_in: "Folder",
+    saved_in: "Folder", badge_extract: "auto-extract", badge_pkg: "auto-pkg",
     pause: "Pause", resume: "Resume", cancel: "Cancel", retry: "Try again",
-    new_link: "New link", remove: "Remove from list", open_folder: "Open folder",
+    new_link: "New link", remove: "Remove from list", open_folder: "Open folder", extract: "Extract", install_pkg: "Install PKG",
     confirm_cancel_t: "Cancel this download?", confirm_cancel: "\"{name}\" stops and the part already downloaded ({done}) is deleted. This cannot be undone.",
     yes_cancel: "Cancel and delete", keep: "Keep downloading", back: "Back",
     new_link_t: "New link for \"{name}\"", new_link_hint: "Paste a fresh direct link to the same file. It resumes where it stopped if the file is the same.",
     save: "Save", ok: "OK",
     up: "Up", new_folder: "New folder", rename: "Rename", copy: "Copy", cut: "Cut", paste: "Paste", paste_n: "Paste ({n})",
     delete: "Delete", select_all: "Select all", refresh: "Refresh", download_here: "Download here",
+    calc_hash: "Hash", fav_add: "★ Favorite", fav_rem: "★ Unfavorite", fav_label: "Favorites:",
+    fav_added: "Added {path} to favorites.", fav_removed: "Removed {path} from favorites.",
     empty_folder: "This folder is empty.", free_of: "{free} free of {total}", no_roots: "No drive found.",
     folder_name: "Folder name", new_name: "New name", select_one: "Select one item.", select_some: "Select at least one item.",
+    select_archive: "Select one archive file (.zip, .7z, .rar, .tar).", select_file: "Select one file (not a folder).",
+    select_pkg: "Select one .pkg or .fpkg file.",
+    extract_t: "Extract \"{name}\"?", extract_info: "Files will be extracted into: {dir}", yes_extract: "Extract now",
+    pkg_t: "Install PKG \"{name}\"?",
+    pkg_info_int: "This PKG is on internal PS5 storage (/data) and will be deleted automatically after installation finishes.",
+    pkg_info_ext: "This PKG is on an external USB/ext drive and will be kept untouched after installation.",
+    yes_pkg: "Install now",
+    hash_t: "File checksums: {name}", hash_compare: "Compare with expected MD5 or SHA-256",
+    hash_match: "Hash matches!", hash_mismatch: "Hash does NOT match!", copy_val: "Copy", copied_ok: "Copied!",
     copied: "{n} item(s) copied. Open the target folder and press Paste.", cut_done: "{n} item(s) cut. Open the target folder and press Paste.",
     confirm_delete_t: "Delete for good?", confirm_delete: "These items will be deleted. The PS5 has no recycle bin, so this cannot be undone:",
     and_more: "and {n} more", yes_delete: "Delete",
-    job_copy: "Copying", job_move: "Moving", job_delete: "Deleting",
+    job_copy: "Copying", job_move: "Moving", job_delete: "Deleting", job_extract: "Extracting", job_hash: "Hashing", job_install_pkg: "Installing PKG",
     job_done: "Finished.", job_failed: "Failed: {error}", job_cancelled: "Cancelled.",
     pick_title: "Choose the folder", pick_this: "Use this folder", folder_set: "Downloads will go to {path}",
+    cfg_title: "Engine & Power Settings", cfg_conns: "Default connections", cfg_limit: "Speed limit (MB/s, 0 = unlimited)",
+    cfg_awake: "Keep PS5 awake while downloading or extracting",
+    cfg_rest: "Enter Rest Mode automatically when queue finishes (one-shot)",
+    cfg_extract: "Auto-extract archives by default", cfg_del_arc: "Delete archive after auto-extract by default",
+    cfg_pkg: "Auto-install downloaded .pkg/.fpkg by default (deletes from /data, keeps on USB)",
+    cfg_saved: "Settings saved.",
+    fav_title: "Favorite Folders", fav_hint: "Quick shortcuts shown in Downloads and Files. Add new ones using ★ Favorite in the Files tab.",
+    fav_empty: "No favorite folders yet.",
+    rest_banner: "Rest Mode armed: PS5 will enter Rest Mode 10s after the queue finishes.",
     exit: "Stop the payload", confirm_exit_t: "Stop PS5 Download Manager?", confirm_exit: "Running downloads are saved and resume on the next start.",
     yes_exit: "Stop", stopped: "The payload stopped. Send the ELF again to use it.", offline: "No answer from the PS5.",
     phone_title: "Use it on your phone",
@@ -224,32 +322,60 @@ const I18N = {
     lang_name: "English",
   },
   pt: {
-    tab_downloads: "Downloads", tab_files: "Arquivos", tab_log: "Log",
-    new_download: "Novo download", link: "Link direto do download", link_hint: "Cole o link aqui (https://...)",
+    tab_downloads: "Downloads", tab_files: "Arquivos", tab_settings: "Config", tab_log: "Log",
+    new_download: "Novo download", link: "Link(s) do download ou comando cURL",
+    link_hint: "Cole 1 link por linha (lote) ou um comando cURL (https://...)",
+    link_sub: "Links diretos, Pixeldrain, Gofile, MediaFire, Buzzheavier, Dropbox, GitHub e Google Drive resolvidos automaticamente.",
     folder: "Salvar em", choose: "Escolher", connections: "Conexões",
+    auto_extract: "Extrair automaticamente (.zip / .7z / .rar)", del_after_extract: "Apagar compactado após extrair",
+    auto_install_pkg: "Instalar PKG automaticamente (.pkg / .fpkg)",
+    adv_headers: "Headers avançados (Referer / Cookie / Authorization / User-Agent)",
+    ua_hint: "Deixe vazio para usar User-Agent do Chrome",
+    curl_parsed: "cURL detectado: URL e headers preenchidos automaticamente.",
     download: "Baixar", downloads: "Downloads", no_downloads: "Nenhum download ainda. Cole um link acima.",
-    need_url: "Cole um link primeiro.", need_folder: "Escolha uma pasta primeiro.", added: "Adicionado à lista.",
+    need_url: "Cole pelo menos um link primeiro.", need_folder: "Escolha uma pasta primeiro.",
+    added: "Adicionado à lista.", added_n: "{n} downloads adicionados à fila.",
     st_queued: "na fila", st_running: "baixando", st_paused: "pausado", st_done: "concluído", st_failed: "falhou",
     of: "{done} de {size}", unknown_size: "{done} (tamanho desconhecido)",
     speed: "Velocidade", average: "Média", left: "Falta", conns: "Conexões",
     conns_val: "{active} abertas de {asked}", conns_accepted: "servidor aceitou {n}", conns_refused: "{n} recusadas", no_ranges: "1 (o servidor não divide)",
-    saved_in: "Pasta",
+    saved_in: "Pasta", badge_extract: "auto-extrair", badge_pkg: "auto-pkg",
     pause: "Pausar", resume: "Continuar", cancel: "Cancelar", retry: "Tentar de novo",
-    new_link: "Novo link", remove: "Tirar da lista", open_folder: "Abrir pasta",
+    new_link: "Novo link", remove: "Tirar da lista", open_folder: "Abrir pasta", extract: "Extrair", install_pkg: "Instalar PKG",
     confirm_cancel_t: "Cancelar este download?", confirm_cancel: "\"{name}\" para e a parte já baixada ({done}) é apagada. Não dá para desfazer.",
     yes_cancel: "Cancelar e apagar", keep: "Continuar baixando", back: "Voltar",
     new_link_t: "Novo link para \"{name}\"", new_link_hint: "Cole um link direto novo do mesmo arquivo. Ele continua de onde parou se o arquivo for o mesmo.",
     save: "Salvar", ok: "OK",
     up: "Subir", new_folder: "Nova pasta", rename: "Renomear", copy: "Copiar", cut: "Recortar", paste: "Colar", paste_n: "Colar ({n})",
     delete: "Apagar", select_all: "Selecionar tudo", refresh: "Atualizar", download_here: "Baixar aqui",
+    calc_hash: "Hash", fav_add: "★ Favoritar", fav_rem: "★ Desfavoritar", fav_label: "Favoritos:",
+    fav_added: "{path} adicionado aos favoritos.", fav_removed: "{path} removido dos favoritos.",
     empty_folder: "Esta pasta está vazia.", free_of: "{free} livres de {total}", no_roots: "Nenhum disco encontrado.",
     folder_name: "Nome da pasta", new_name: "Novo nome", select_one: "Selecione um item.", select_some: "Selecione pelo menos um item.",
+    select_archive: "Selecione um arquivo compactado (.zip, .7z, .rar, .tar).", select_file: "Selecione um arquivo (não uma pasta).",
+    select_pkg: "Selecione um arquivo .pkg ou .fpkg.",
+    extract_t: "Extrair \"{name}\"?", extract_info: "Os arquivos serão extraídos em: {dir}", yes_extract: "Extrair agora",
+    pkg_t: "Instalar PKG \"{name}\"?",
+    pkg_info_int: "Este PKG está no armazenamento interno do PS5 (/data) e será apagado automaticamente assim que a instalação concluir.",
+    pkg_info_ext: "Este PKG está em pendrive / HD externo e será mantido intacto após a instalação.",
+    yes_pkg: "Instalar agora",
+    hash_t: "Verificação de integridade: {name}", hash_compare: "Cole aqui o MD5 ou SHA-256 esperado para comparar",
+    hash_match: "Hash confere! Arquivo íntegro.", hash_mismatch: "Hash diferente! Arquivo pode estar corrompido.", copy_val: "Copiar", copied_ok: "Copiado!",
     copied: "{n} item(ns) copiado(s). Abra a pasta de destino e aperte Colar.", cut_done: "{n} item(ns) recortado(s). Abra a pasta de destino e aperte Colar.",
     confirm_delete_t: "Apagar de vez?", confirm_delete: "Estes itens vão ser apagados. O PS5 não tem lixeira, então não dá para desfazer:",
     and_more: "e mais {n}", yes_delete: "Apagar",
-    job_copy: "Copiando", job_move: "Movendo", job_delete: "Apagando",
+    job_copy: "Copiando", job_move: "Movendo", job_delete: "Apagando", job_extract: "Extraindo", job_hash: "Calculando hash", job_install_pkg: "Instalando PKG",
     job_done: "Concluído.", job_failed: "Falhou: {error}", job_cancelled: "Cancelado.",
     pick_title: "Escolha a pasta", pick_this: "Usar esta pasta", folder_set: "Os downloads vão para {path}",
+    cfg_title: "Motor e Energia", cfg_conns: "Conexões padrão", cfg_limit: "Limite de velocidade (MB/s, 0 = ilimitado)",
+    cfg_awake: "Manter o PS5 acordado durante downloads e extrações",
+    cfg_rest: "Entrar em Modo de Repouso ao terminar a fila (uma vez)",
+    cfg_extract: "Extrair compactados automaticamente por padrão", cfg_del_arc: "Apagar compactado após auto-extração por padrão",
+    cfg_pkg: "Instalar .pkg/.fpkg automaticamente por padrão (apaga em /data, mantém no USB)",
+    cfg_saved: "Configurações salvas.",
+    fav_title: "Pastas Favoritas", fav_hint: "Atalhos rápidos nas abas Downloads e Arquivos. Adicione novas pastas usando ★ Favoritar na aba Arquivos.",
+    fav_empty: "Nenhuma pasta favorita ainda.",
+    rest_banner: "Modo de Repouso armado: o PS5 entrará em repouso 10s após a fila terminar.",
     exit: "Parar o payload", confirm_exit_t: "Parar o PS5 Download Manager?", confirm_exit: "Os downloads em andamento são salvos e continuam no próximo início.",
     yes_exit: "Parar", stopped: "O payload parou. Mande o ELF de novo para usar.", offline: "O PS5 não responde.",
     phone_title: "Use no celular",
@@ -271,12 +397,16 @@ function t(key, vars) {
 }
 const $ = function (id) { return document.getElementById(id); };
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function isArchive(name) { return /\.(zip|7z|rar|tar|tgz|tar\.gz|tar\.xz|txz)$/i.test(name || ""); }
+function isPkg(name) { return /\.(pkg|fpkg)$/i.test(name || ""); }
+function isExternalPath(p) { return /^\/mnt\/(usb|ext)/i.test(p || ""); }
+
 function applyLang() {
   document.documentElement.lang = lang === "pt" ? "pt-BR" : "en";
   $("lang").value = lang;
   document.querySelectorAll("[data-t]").forEach(function (e) { e.textContent = t(e.getAttribute("data-t")); });
   document.querySelectorAll("[data-tp]").forEach(function (e) { e.placeholder = t(e.getAttribute("data-tp")); });
-  renderDownloads(); renderFs(); renderPaste();
+  renderDownloads(); renderFs(); renderPaste(); renderFavs(); renderCfgFavs();
 }
 
 function fmtBytes(n) {
@@ -301,6 +431,45 @@ async function api(method, path, body) {
   try { data = await r.json(); } catch (e) { data = null; }
   if (!r.ok || (data && data.ok === false)) throw new Error((data && data.error) || ("HTTP " + r.status));
   return data;
+}
+
+/* ---------- cURL parser ---------- */
+function parseCurl(raw) {
+  const text = raw.replace(/\\\r?\n/g, " ").trim();
+  if (!/^curl\s+/i.test(text)) return null;
+  const tokens = [];
+  let cur = "", q = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === "\\" && q === '"' && i + 1 < text.length) { cur += text[++i]; }
+      else if (ch === q) { q = ""; }
+      else { cur += ch; }
+    } else if (ch === "'" || ch === '"') { q = ch; }
+    else if (/\s/.test(ch)) { if (cur) { tokens.push(cur); cur = ""; } }
+    else if (ch === "\\" && i + 1 < text.length) { cur += text[++i]; }
+    else { cur += ch; }
+  }
+  if (cur) tokens.push(cur);
+  const res = { url: "", referer: "", cookie: "", auth: "", user_agent: "" };
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if ((tok === "-H" || tok === "--header") && i + 1 < tokens.length) {
+      const h = tokens[++i];
+      const ci = h.indexOf(":");
+      if (ci > 0) {
+        const k = h.slice(0, ci).trim().toLowerCase(), v = h.slice(ci + 1).trim();
+        if (k === "referer" || k === "referrer") res.referer = v;
+        else if (k === "cookie") res.cookie = v;
+        else if (k === "authorization") res.auth = v;
+        else if (k === "user-agent") res.user_agent = v;
+      }
+    } else if ((tok === "-b" || tok === "--cookie") && i + 1 < tokens.length) { res.cookie = tokens[++i]; }
+    else if ((tok === "-e" || tok === "--referer") && i + 1 < tokens.length) { res.referer = tokens[++i]; }
+    else if ((tok === "-A" || tok === "--user-agent") && i + 1 < tokens.length) { res.user_agent = tokens[++i]; }
+    else if (/^https?:\/\//i.test(tok) && !res.url) { res.url = tok; }
+  }
+  return res.url ? res : null;
 }
 
 /* ---------- QR code (byte mode, error correction level M, versions 1 to 10) ---------- */
@@ -337,11 +506,10 @@ function qrRsRemainder(data, div) {
   });
   return r;
 }
-/* The modules of a QR code for text, true for dark, or null when it is too long */
 function qrEncode(text) {
   const bytes = Array.from(unescape(encodeURIComponent(text)), function (c) { return c.charCodeAt(0); });
   let v = 1;
-  const countBits = function (ver) { return ver < 10 ? 8 : 16; };  /* the length field grows at version 10 */
+  const countBits = function (ver) { return ver < 10 ? 8 : 16; };
   while (v <= 10 && 4 + countBits(v) + bytes.length * 8 > qrDataCodewords(v) * 8) v++;
   if (v > 10) return null;
   const bits = [];
@@ -353,7 +521,6 @@ function qrEncode(text) {
   for (let pad = 0xec; bits.length < cap; pad ^= 0xec ^ 0x11) put(pad, 8);
   const data = [];
   for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(""), 2));
-  /* Blocks with their error correction, interleaved */
   const nb = QR_BLOCKS[v], ecl = QR_ECC_PER_BLOCK[v], raw = Math.floor(qrRawModules(v) / 8);
   const shortLen = Math.floor(raw / nb), nShort = nb - raw % nb, div = qrRsDivisor(ecl), blocks = [];
   for (let i = 0, k = 0; i < nb; i++) {
@@ -366,7 +533,6 @@ function qrEncode(text) {
   const words = [];
   for (let i = 0; i < blocks[0].length; i++)
     blocks.forEach(function (b, j) { if (i !== shortLen - ecl || j >= nShort) words.push(b[i]); });
-  /* Fixed patterns */
   const size = v * 4 + 17, m = [], fn = [];
   for (let y = 0; y < size; y++) { m.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
   const set = function (x, y, dark) { m[y][x] = dark; fn[y][x] = true; };
@@ -389,7 +555,7 @@ function qrEncode(text) {
     });
   }
   const format = function (mask, onlyDraw) {
-    const d = mask;  /* level M is 00 in the two high bits */
+    const d = mask;
     let r = d;
     for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
     const b = ((d << 10) | r) ^ 0x5412, bit = function (i) { return ((b >>> i) & 1) !== 0; };
@@ -411,7 +577,6 @@ function qrEncode(text) {
       set(a, c, dk); set(c, a, dk);
     }
   }
-  /* Data, in the zigzag order */
   let n = 0;
   for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5;
@@ -431,7 +596,6 @@ function qrEncode(text) {
   const apply = function (k) {
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && masks[k](x, y)) m[y][x] = !m[y][x];
   };
-  /* The mask with the fewest long runs and 2x2 blocks, and the best dark/light balance */
   const penalty = function () {
     let p = 0, dark = 0;
     for (let a = 0; a < size; a++) {
@@ -514,17 +678,19 @@ document.addEventListener("keydown", function (e) { if (modalDone && e.key === "
 let tab = "dl";
 function showTab(name) {
   tab = name;
-  ["dl", "fs", "log"].forEach(function (n) { $("page-" + n).hidden = n !== name; $("tab-" + n).classList.toggle("sel", n === name); });
+  ["dl", "fs", "cfg", "log"].forEach(function (n) { $("page-" + n).hidden = n !== name; $("tab-" + n).classList.toggle("sel", n === name); });
   if (name === "fs") openFolder(fsPath || store("ps5dm.fs") || "");
+  if (name === "cfg") loadSettingsToForm();
   if (name === "log") loadLog(true);
 }
 $("tab-dl").onclick = function () { showTab("dl"); };
 $("tab-fs").onclick = function () { showTab("fs"); };
+$("tab-cfg").onclick = function () { showTab("cfg"); };
 $("tab-log").onclick = function () { showTab("log"); };
 $("lang").onchange = function () { lang = $("lang").value; langFromUser = true; store("ps5dm.lang", lang); applyLang(); };
 
-/* ---------- state ---------- */
-let state = null, online = true;
+/* ---------- state & settings ---------- */
+let state = null, online = true, cfgLoaded = false, lastHashShown = "";
 async function poll() {
   try {
     const r = await fetch("/api/state", { cache: "no-store" });
@@ -532,13 +698,113 @@ async function poll() {
     online = true;
     if (!langFromUser && state.lang && state.lang !== lang) { lang = state.lang; applyLang(); }
     $("ver").textContent = "v" + state.version;
+    if (state.settings && !cfgLoaded) {
+      cfgLoaded = true;
+      if (!store("ps5dm.folder") && state.settings.default_dir) { dlFolder = state.settings.default_dir; showFolder(); }
+      if (!store("ps5dm.conns") && state.settings.default_conns) $("conns").value = String(state.settings.default_conns);
+      $("opt-extract").checked = !!state.settings.auto_extract;
+      $("opt-del-arc").checked = !!state.settings.delete_after_extract;
+      $("opt-pkg").checked = !!state.settings.auto_install_pkg;
+      loadSettingsToForm();
+    }
+    $("rest-banner").hidden = !(state.settings && state.settings.rest_on_done);
     renderPhone();
-    renderDownloads(); renderJob();
+    renderFavs();
+    renderDownloads();
+    renderJob();
   } catch (e) {
     online = false;
   }
   $("dot").className = "dot " + (online ? "on" : "off");
 }
+
+function favoritesList() { return (state && state.settings && state.settings.favorites) || []; }
+
+function renderFavs() {
+  const favs = favoritesList();
+  [["dl-favs", function (p) { dlFolder = p; store("ps5dm.folder", p); showFolder(); }],
+   ["fs-favs", function (p) { openFolder(p); }]].forEach(function (pair) {
+    const box = $(pair[0]); if (!box) return;
+    box.innerHTML = "";
+    if (!favs.length) return;
+    box.appendChild(el("span", "lbl", t("fav_label")));
+    favs.forEach(function (p) {
+      const b = el("button", "btn pill", "★ " + p);
+      b.onclick = function () { pair[1](p); };
+      box.appendChild(b);
+    });
+  });
+  const favBtn = $("fs-fav");
+  if (favBtn && fsPath) favBtn.textContent = favs.indexOf(fsPath) >= 0 ? t("fav_rem") : t("fav_add");
+  else if (favBtn) favBtn.textContent = t("fav_add");
+}
+
+function loadSettingsToForm() {
+  const s = state && state.settings;
+  if (!s) return;
+  $("cfg-conns").value = String(s.default_conns || 32);
+  $("cfg-limit").value = String(s.speed_limit ? Math.round(s.speed_limit / (1024 * 1024)) : 0);
+  $("cfg-awake").checked = !!s.keep_awake;
+  $("cfg-rest").checked = !!s.rest_on_done;
+  $("cfg-extract").checked = !!s.auto_extract;
+  $("cfg-del-arc").checked = !!s.delete_after_extract;
+  $("cfg-pkg").checked = !!s.auto_install_pkg;
+  renderCfgFavs();
+}
+
+function renderCfgFavs() {
+  const box = $("cfg-favs-list"); if (!box) return;
+  box.innerHTML = "";
+  const favs = favoritesList();
+  if (!favs.length) { box.appendChild(el("p", "empty", t("fav_empty"))); return; }
+  const ul = el("div", "list");
+  favs.forEach(function (p) {
+    const row = el("div", "item");
+    row.appendChild(el("span", "ic", "★"));
+    row.appendChild(el("span", "nm", p));
+    const rm = el("button", "btn small danger", "×");
+    rm.onclick = async function (ev) {
+      ev.stopPropagation();
+      try {
+        const res = await api("POST", "/api/favorites/toggle", { path: p });
+        if (state && res.settings) state.settings = res.settings;
+        renderFavs(); renderCfgFavs();
+      } catch (e) {}
+    };
+    row.appendChild(rm);
+    ul.appendChild(row);
+  });
+  box.appendChild(ul);
+}
+
+$("cfg-save").onclick = async function () {
+  const limMb = Math.max(0, parseInt($("cfg-limit").value, 10) || 0);
+  const body = {
+    default_conns: parseInt($("cfg-conns").value, 10) || 32,
+    speed_limit: limMb * 1024 * 1024,
+    keep_awake: $("cfg-awake").checked,
+    rest_on_done: $("cfg-rest").checked,
+    auto_extract: $("cfg-extract").checked,
+    delete_after_extract: $("cfg-del-arc").checked,
+    auto_install_pkg: $("cfg-pkg").checked,
+  };
+  const m = $("cfg-msg");
+  try {
+    const res = await api("POST", "/api/settings", body);
+    if (state && res.settings) state.settings = res.settings;
+    $("conns").value = String(body.default_conns);
+    $("opt-extract").checked = body.auto_extract;
+    $("opt-del-arc").checked = body.delete_after_extract;
+    $("opt-pkg").checked = body.auto_install_pkg;
+    m.hidden = false; m.className = "msg ok"; m.textContent = t("cfg_saved");
+    setTimeout(function () { m.hidden = true; }, 3500);
+    poll();
+  } catch (e) { m.hidden = false; m.className = "msg bad"; m.textContent = e.message; }
+};
+
+$("rest-cancel").onclick = async function () {
+  try { await api("POST", "/api/settings", { rest_on_done: false }); poll(); } catch (e) {}
+};
 
 /* ---------- downloads ---------- */
 let dlFolder = store("ps5dm.folder") || "/data";
@@ -548,16 +814,55 @@ if (savedConns) $("conns").value = savedConns;
 $("conns").onchange = function () { store("ps5dm.conns", $("conns").value); };
 
 function addMsg(text, bad) { const m = $("add-msg"); m.hidden = !text; m.textContent = text || ""; m.className = "msg " + (bad ? "bad" : "ok"); }
+
+$("url").addEventListener("input", function () {
+  const parsed = parseCurl($("url").value);
+  if (parsed) {
+    $("url").value = parsed.url;
+    if (parsed.referer) $("h-referer").value = parsed.referer;
+    if (parsed.cookie) $("h-cookie").value = parsed.cookie;
+    if (parsed.auth) $("h-auth").value = parsed.auth;
+    if (parsed.user_agent) $("h-ua").value = parsed.user_agent;
+    if (parsed.referer || parsed.cookie || parsed.auth || parsed.user_agent) $("adv-box").open = true;
+    addMsg(t("curl_parsed"), false);
+  }
+});
+
 $("start").onclick = async function () {
-  const url = $("url").value.trim();
-  if (!url) { addMsg(t("need_url"), true); return; }
+  const raw = $("url").value.trim();
+  if (!raw) { addMsg(t("need_url"), true); return; }
   if (!dlFolder) { addMsg(t("need_folder"), true); return; }
+  const parsed = parseCurl(raw);
+  let urls = [];
+  if (parsed) {
+    urls = [parsed.url];
+    if (parsed.referer) $("h-referer").value = parsed.referer;
+    if (parsed.cookie) $("h-cookie").value = parsed.cookie;
+    if (parsed.auth) $("h-auth").value = parsed.auth;
+    if (parsed.user_agent) $("h-ua").value = parsed.user_agent;
+  } else {
+    urls = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });
+  }
+  if (!urls.length) { addMsg(t("need_url"), true); return; }
   $("start").disabled = true;
   try {
-    await api("POST", "/api/downloads", { url: url, dir: dlFolder, connections: parseInt($("conns").value, 10) });
+    const payload = {
+      dir: dlFolder,
+      connections: parseInt($("conns").value, 10),
+      auto_extract: $("opt-extract").checked,
+      delete_after_extract: $("opt-del-arc").checked,
+      auto_install_pkg: $("opt-pkg").checked,
+      referer: $("h-referer").value.trim(),
+      cookie: $("h-cookie").value.trim(),
+      auth: $("h-auth").value.trim(),
+      user_agent: $("h-ua").value.trim(),
+    };
+    if (urls.length > 1) payload.urls = urls; else payload.url = urls[0];
+    const res = await api("POST", "/api/downloads", payload);
     $("url").value = "";
-    addMsg(t("added"), false);
-    setTimeout(function () { addMsg(""); }, 3000);
+    const n = res.added || 1;
+    addMsg(n > 1 ? t("added_n", { n: n }) : t("added"), false);
+    setTimeout(function () { addMsg(""); }, 3500);
     poll();
   } catch (e) { addMsg(e.message, true); }
   $("start").disabled = false;
@@ -572,6 +877,29 @@ function actionBtn(text, fn, cls) { const b = el("button", "btn small" + (cls ? 
 
 async function act(fn) { try { await fn(); } catch (e) { await modal({ title: t("job_failed", { error: e.message }), no: null }); } poll(); }
 
+async function confirmAndExtract(fullPath, targetDir) {
+  const name = fullPath.slice(fullPath.lastIndexOf("/") + 1);
+  const node = el("div");
+  node.appendChild(el("p", "", t("extract_info", { dir: targetDir })));
+  const lbl = el("label", "chk");
+  const cb = el("input"); cb.type = "checkbox";
+  lbl.appendChild(cb); lbl.appendChild(el("span", "", t("del_after_extract")));
+  node.appendChild(lbl);
+  const ok = await modal({ title: t("extract_t", { name: name }), node: node, yes: t("yes_extract") });
+  if (!ok) return;
+  await act(function () { return api("POST", "/api/fs/extract", { path: fullPath, to: targetDir, delete_after: cb.checked }); });
+  jobWatch = true;
+}
+
+async function confirmAndInstallPkg(fullPath) {
+  const name = fullPath.slice(fullPath.lastIndexOf("/") + 1);
+  const info = isExternalPath(fullPath) ? t("pkg_info_ext") : t("pkg_info_int");
+  const ok = await modal({ title: t("pkg_t", { name: name }), text: info, yes: t("yes_pkg") });
+  if (!ok) return;
+  await act(function () { return api("POST", "/api/fs/install_pkg", { path: fullPath }); });
+  jobWatch = true;
+}
+
 function renderDownloads() {
   const list = $("dl-list"); if (!list) return;
   list.innerHTML = "";
@@ -581,6 +909,8 @@ function renderDownloads() {
     const box = el("div", "dl");
     const title = el("div", "name", d.name || d.host);
     title.appendChild(el("span", "badge " + d.state, t("st_" + d.state)));
+    if (d.auto_extract) title.appendChild(el("span", "badge", t("badge_extract")));
+    if (d.auto_install_pkg) title.appendChild(el("span", "badge", t("badge_pkg")));
     box.appendChild(title);
     const pct = d.size > 0 ? Math.min(100, d.done * 100 / d.size) : 0;
     const bar = el("div", "bar " + d.state); const fill = el("div"); fill.style.width = (d.state === "done" ? 100 : pct) + "%"; bar.appendChild(fill);
@@ -611,6 +941,8 @@ function renderDownloads() {
       if (url && url.trim()) act(function () { return api("POST", "/api/downloads/" + id + "/url", { url: url.trim() }); });
     }));
     if (d.state === "done") {
+      if (isArchive(d.name)) a.appendChild(actionBtn(t("extract"), function () { showTab("fs"); openFolder(d.dir); confirmAndExtract(joinPath(d.dir, d.name), d.dir); }, "primary"));
+      if (isPkg(d.name)) a.appendChild(actionBtn(t("install_pkg"), function () { showTab("fs"); openFolder(d.dir); confirmAndInstallPkg(joinPath(d.dir, d.name)); }, "primary"));
       a.appendChild(actionBtn(t("open_folder"), function () { showTab("fs"); openFolder(d.dir); }));
       a.appendChild(actionBtn(t("remove"), function () { act(function () { return api("DELETE", "/api/downloads/" + id); }); }));
     } else {
@@ -648,7 +980,7 @@ async function openFolder(path) {
     fsMsg(e.message, true);
     if (path !== (roots[0] && roots[0].path) && roots.length) return openFolder(roots[0].path);
   }
-  renderFs();
+  renderFs(); renderFavs();
 }
 function selectedPaths() { return Object.keys(selected).filter(function (k) { return selected[k]; }); }
 function renderRoots(box, onPick, current) {
@@ -675,7 +1007,7 @@ function renderFs() {
     const cb = el("input"); cb.type = "checkbox"; cb.checked = !!selected[full];
     cb.onclick = function (ev) { ev.stopPropagation(); selected[full] = cb.checked; row.classList.toggle("sel", cb.checked); };
     row.appendChild(cb);
-    row.appendChild(el("span", "ic", e.dir ? "📁" : "📄"));
+    row.appendChild(el("span", "ic", e.dir ? "📁" : isPkg(e.name) ? "💿" : isArchive(e.name) ? "📦" : "📄"));
     row.appendChild(el("span", "nm", e.name));
     row.appendChild(el("span", "sz", e.dir ? "" : fmtBytes(e.size)));
     row.appendChild(el("span", "dt", fmtDate(e.mtime)));
@@ -729,6 +1061,27 @@ $("fs-paste").onclick = async function () {
     renderPaste(); jobWatch = true; poll();
   } catch (e) { fsMsg(e.message, true); }
 };
+$("fs-extract").onclick = async function () {
+  const sel = selectedPaths();
+  if (sel.length !== 1 || !isArchive(sel[0])) { fsMsg(t("select_archive"), true); return; }
+  confirmAndExtract(sel[0], fsPath);
+};
+$("fs-install-pkg").onclick = async function () {
+  const sel = selectedPaths();
+  if (sel.length !== 1 || !isPkg(sel[0])) { fsMsg(t("select_pkg"), true); return; }
+  confirmAndInstallPkg(sel[0]);
+};
+$("fs-hash").onclick = async function () {
+  const sel = selectedPaths();
+  if (sel.length !== 1) { fsMsg(t("select_file"), true); return; }
+  const entry = fsData && fsData.entries.find(function (e) { return joinPath(fsData.path, e.name) === sel[0]; });
+  if (entry && entry.dir) { fsMsg(t("select_file"), true); return; }
+  try {
+    await api("POST", "/api/fs/hash", { path: sel[0] });
+    lastHashShown = "";
+    jobWatch = true; poll();
+  } catch (e) { fsMsg(e.message, true); }
+};
 $("fs-delete").onclick = async function () {
   const sel = selectedPaths();
   if (!sel.length) { fsMsg(t("select_some"), true); return; }
@@ -736,12 +1089,57 @@ $("fs-delete").onclick = async function () {
   if (!ok) return;
   try { await api("POST", "/api/fs/delete", { paths: sel }); jobWatch = true; poll(); } catch (e) { fsMsg(e.message, true); }
 };
+$("fs-fav").onclick = async function () {
+  if (!fsPath) return;
+  try {
+    const res = await api("POST", "/api/favorites/toggle", { path: fsPath });
+    if (state && res.settings) state.settings = res.settings;
+    renderFavs(); renderCfgFavs();
+    fsMsg(t(res.added ? "fav_added" : "fav_removed", { path: fsPath }), false);
+  } catch (e) { fsMsg(e.message, true); }
+};
 $("fs-here").onclick = function () {
   if (!fsPath) return;
   dlFolder = fsPath; store("ps5dm.folder", fsPath); showFolder();
   fsMsg(t("folder_set", { path: fsPath }), false);
 };
 $("job-cancel").onclick = function () { api("POST", "/api/fs/job/cancel").catch(function () {}); };
+
+function showHashModal(j) {
+  const node = el("div");
+  [["MD5", j.md5], ["SHA-256", j.sha256]].forEach(function (pair) {
+    const hdr = el("div", "row");
+    hdr.appendChild(el("b", "grow", pair[0]));
+    const cp = el("button", "btn small", t("copy_val"));
+    cp.onclick = function () {
+      const done = function () { cp.textContent = t("copied_ok"); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(pair[1]).then(done).catch(function () {});
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = pair[1]; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        try { if (document.execCommand("copy")) done(); } catch (e) {}
+        document.body.removeChild(ta);
+      }
+    };
+    hdr.appendChild(cp);
+    node.appendChild(hdr);
+    node.appendChild(el("div", "hash-box", pair[1]));
+  });
+  node.appendChild(el("label", "", t("hash_compare")));
+  const cmp = el("input"); cmp.type = "text"; cmp.spellcheck = false;
+  const res = el("p", "msg"); res.hidden = true;
+  cmp.oninput = function () {
+    const v = cmp.value.trim().toLowerCase();
+    if (!v) { res.hidden = true; return; }
+    const ok = v === j.md5.toLowerCase() || v === j.sha256.toLowerCase();
+    res.hidden = false; res.className = "msg " + (ok ? "ok" : "bad");
+    res.textContent = ok ? t("hash_match") : t("hash_mismatch");
+  };
+  node.appendChild(cmp); node.appendChild(res);
+  modal({ title: t("hash_t", { name: j.current || "" }), node: node, yes: t("ok"), no: null });
+}
 
 let jobWatch = false;
 function renderJob() {
@@ -752,13 +1150,20 @@ function renderJob() {
   const name = t("job_" + j.op);
   const pct = j.total > 0 ? Math.min(100, j.done * 100 / j.total) : 0;
   let text;
-  if (j.state === "running") text = name + " " + (j.op === "delete" ? j.done + "/" + j.total : fmtBytes(j.done) + " / " + fmtBytes(j.total)) + (j.current ? " · " + j.current : "");
+  if (j.state === "running") {
+    const prog = j.op === "delete" ? j.done + "/" + j.total : (j.op === "install_pkg" && j.total === 100 ? Math.round(pct) + "%" : fmtBytes(j.done) + " / " + fmtBytes(j.total));
+    text = name + " " + prog + (j.current ? " · " + j.current : "");
+  }
   else text = j.state === "done" ? t("job_done") : j.state === "failed" ? t("job_failed", { error: j.error }) : t("job_cancelled");
   $("job-text").textContent = text;
   $("job-cancel").hidden = j.state !== "running";
   $("job-bar").className = "bar " + (j.state === "running" ? "" : j.state === "done" ? "done" : "failed");
   $("job-bar").firstChild.style.width = (j.state === "done" ? 100 : pct) + "%";
-  if (j.state !== "running" && jobWatch) { jobWatch = false; if (tab === "fs") openFolder(fsPath); setTimeout(function () { $("job").hidden = true; }, 6000); }
+  if (j.state === "done" && j.op === "hash" && j.sha256 && lastHashShown !== j.sha256) {
+    lastHashShown = j.sha256;
+    showHashModal(j);
+  }
+  if (j.state !== "running" && jobWatch) { jobWatch = false; if (tab === "fs" && j.op !== "hash") openFolder(fsPath); setTimeout(function () { $("job").hidden = true; }, 6000); }
 }
 
 /* The folder picker for downloads: drives, then folders only */
@@ -822,8 +1227,6 @@ $("exit").onclick = async function () {
 applyLang();
 showFolder();
 poll();
-/* Every second, visible or not: the PS5's browser may call a page on screen hidden, which froze
- * the progress there */
 setInterval(function () { poll(); if (tab === "log") loadLog(false); }, 1000);
 </script>
 </body>

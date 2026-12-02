@@ -4,13 +4,19 @@
 /* The PS5 notifications, in the console's language: Portuguese or English. */
 
 typedef enum {
-    UI_RUNNING,      /* %s version */
-    UI_RUNNING_IP,   /* %s version, %s IP, %d port */
-    UI_DL_STARTED,   /* %s file name */
-    UI_DL_DONE,      /* %s file name */
-    UI_DL_FAILED,    /* %s file name */
+    UI_RUNNING,       /* %s version */
+    UI_RUNNING_IP,    /* %s version, %s IP, %d port */
+    UI_DL_STARTED,    /* %s file name */
+    UI_DL_DONE,       /* %s file name */
+    UI_DL_FAILED,     /* %s file name */
+    UI_EXTRACT_DONE,  /* %s file name */
+    UI_EXTRACT_FAIL,  /* %s file name */
+    UI_PKG_STARTED,   /* %s file name */
+    UI_PKG_DONE,      /* %s file name */
+    UI_PKG_FAIL,      /* %s file name */
+    UI_REST_SOON,     /* no args */
     UI_STOPPED,
-    UI_CRASH,        /* %d signal */
+    UI_CRASH,         /* %d signal */
     UI_COUNT
 } ui_msg_t;
 

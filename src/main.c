@@ -3,6 +3,7 @@
 #include "http.h"
 #include "launcher.h"
 #include "log.h"
+#include "settings.h"
 #include "ui_text.h"
 #include "util.h"
 #include "version.h"
@@ -19,11 +20,14 @@
 #include <unistd.h>
 
 #ifdef __PROSPERO__
+#include <dlfcn.h>
 #include <ps5/kernel.h>
 #include <sys/sysctl.h>
+int sceSystemServicePowerTick(int type);
 #endif
 
-#define GAP_MS    3000
+#define GAP_MS       3000
+#define AWAKE_TICK   25000
 
 static char STATE_DIR[256], LOG_PATH[300], STOP_FLAG[300], PID_FILE[300];
 
@@ -35,7 +39,37 @@ static void on_signal(int sig)
     g_running = 0;
 }
 
-/* A process's name, as the PS5 kernel lays out kinfo_proc (the offsets BlueBird uses). Returns 1 if read. */
+static void power_keep_awake(void)
+{
+#ifdef __PROSPERO__
+    sceSystemServicePowerTick(0);
+    typedef int (*reset_fn_t)(void);
+    static reset_fn_t fn;
+    static int looked_up;
+    if (!looked_up) {
+        looked_up = 1;
+        fn = (reset_fn_t)dlsym(RTLD_DEFAULT, "sceShellCoreUtilResetAutoPowerDownTimer");
+    }
+    if (fn) fn();
+#endif
+}
+
+static void power_enter_rest_mode(void)
+{
+#ifdef __PROSPERO__
+    typedef int (*standby_fn_t)(void);
+    standby_fn_t fn = (standby_fn_t)dlsym(RTLD_DEFAULT, "sceSystemStateMgrEnterStandby");
+    if (fn) {
+        log_line("main: calling sceSystemStateMgrEnterStandby()");
+        fn();
+    } else {
+        log_line("main: sceSystemStateMgrEnterStandby not available on this firmware");
+    }
+#else
+    log_line("main: rest mode requested (host stub)");
+#endif
+}
+
 static int process_name(pid_t pid, char *out, size_t n)
 {
 #ifdef __PROSPERO__
@@ -53,8 +87,6 @@ static int process_name(pid_t pid, char *out, size_t n)
 #endif
 }
 
-/* A copy already running is asked to stop with the flag file. If it is still there after 10 s, it
- * is ended by its pid, but only when that pid carries our own process name. */
 static void replace_running_copy(void)
 {
     int fd = open(STOP_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -70,7 +102,6 @@ static void replace_running_copy(void)
             int named = process_name(getpid(), mine, sizeof(mine)) && process_name(old, theirs, sizeof(theirs));
             log_line("main: pid %d from the last run is alive (\"%s\", we are \"%s\")", (int)old, theirs, mine);
             if (named && strcmp(mine, theirs) == 0) {
-                /* It saves its downloads before leaving: give it time */
                 int t = 0;
                 for (; t < 100 && kill(old, 0) == 0; t++) sleep_ms(100);
                 if (kill(old, 0) == 0) {
@@ -96,8 +127,6 @@ static void replace_running_copy(void)
     }
 }
 
-/* /data/ps5dm on the console. A PC run (browser checks of the page) keeps everything in
- * $PS5DM_HOME, which is then its only drive. */
 static void set_paths(void)
 {
 #ifdef __PROSPERO__
@@ -128,8 +157,6 @@ static void trim_log(void)
     }
 }
 
-/* The rights OmniPad and BlueBird run with: the tile is registered through sceAppInstUtil, and
- * USB drives are written to */
 static void log_system_and_elevate(void)
 {
 #ifdef __PROSPERO__
@@ -172,6 +199,8 @@ int main(void)
     replace_running_copy();
     log_step("raising rights");
     log_system_and_elevate();
+    log_step("loading settings");
+    settings_init(STATE_DIR);
     log_step("starting HTTP");
     if (!http_init()) log_line("main: the HTTP library did not start: downloads will fail");
     log_step("starting downloads");
@@ -184,7 +213,8 @@ int main(void)
     log_step("running");
     log_line("main: started");
 
-    long long last = now_ms();
+    long long last = now_ms(), last_awake = 0;
+    int was_busy = 0;
     while (g_running && !web_exit_requested()) {
         if (access(STOP_FLAG, F_OK) == 0) {
             unlink(STOP_FLAG);
@@ -193,9 +223,36 @@ int main(void)
         }
         sleep_ms(250);
         long long now = now_ms();
-        /* A loop that ticks every 250 ms going silent for seconds means the console slept */
         if (now - last > GAP_MS) log_line("main: the loop stood still for %lld ms (rest mode?)", now - last);
         last = now;
+
+        int busy = dl_is_active() || fs_job_running();
+        if (busy) {
+            was_busy = 1;
+            if (settings_keep_awake() && now - last_awake >= AWAKE_TICK) {
+                power_keep_awake();
+                last_awake = now;
+            }
+        } else if (was_busy) {
+            was_busy = 0;
+            if (settings_rest_on_done()) {
+                log_line("main: all downloads and file jobs finished, entering rest mode in 10 s");
+                notify_ps5("%s", ui_text(UI_REST_SOON));
+                int aborted = 0;
+                for (int i = 0; i < 40 && g_running && !web_exit_requested(); i++) {
+                    sleep_ms(250);
+                    if (!settings_rest_on_done() || dl_is_active() || fs_job_running()) {
+                        aborted = 1;
+                        log_line("main: rest mode cancelled (new activity or setting turned off)");
+                        break;
+                    }
+                }
+                if (!aborted && g_running && !web_exit_requested()) {
+                    settings_clear_rest_on_done();
+                    power_enter_rest_mode();
+                }
+            }
+        }
     }
 
     log_step("stopping");

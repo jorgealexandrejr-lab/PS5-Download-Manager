@@ -10,9 +10,9 @@ GEN       := $(BUILD)/gen
 
 CFLAGS    := -std=c11 -Wall -Wextra -Wframe-larger-than=8192 -O2 -Isrc -I$(GEN)
 CFLAGS    += -DPSDM_VERSION='"$(VERSION)"' -DPSDM_BUILD=$(BUILD_NUM)
-LDLIBS    += -lSceHttp -lSceSsl -lSceNet -lSceSystemService -lSceAppInstUtil
+LDLIBS    += -larchive -llzma -lz -lSceHttp -lSceSsl -lSceNet -lSceSystemService -lSceAppInstUtil
 
-SRCS := src/util.c src/log.c src/json.c src/ui_text.c src/http.c src/fs.c src/dl.c src/web.c src/launcher.c src/main.c
+SRCS := src/util.c src/log.c src/json.c src/ui_text.c src/hash.c src/settings.c src/http.c src/resolver.c src/fs.c src/dl.c src/web.c src/launcher.c src/main.c
 
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
 HEADERS := $(wildcard src/*.h)

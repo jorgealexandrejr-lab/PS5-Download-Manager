@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 #define MAX_HOPS    10
-#define USER_AGENT  "PS5-Download-Manager"
+#define USER_AGENT  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 #define HDR_MAX     (64 * 1024)
 
 /* ---------------------------------------------------------------- parsing (both builds) */
@@ -178,12 +178,29 @@ int http_url_name(const char *url, char *out, size_t n)
     return out[0] != 0;
 }
 
-/* The scheme, host and port of a URL, for errors and logs */
+/* The host[:port] of a URL, for errors and logs */
 static void url_host(const char *url, char *out, size_t n)
 {
     const char *s = strstr(url, "://");
     s = s ? s + 3 : url;
     snprintf(out, n, "%.*s", (int)strcspn(s, "/?#"), s);
+}
+
+/* True if host_a and host_b share the same base domain (allows CDN subdomain redirects to keep cookies). */
+static int same_site_host(const char *a, const char *b)
+{
+    if (strcasecmp(a, b) == 0) return 1;
+    const char *da = strchr(a, '.');
+    const char *db = strchr(b, '.');
+    if (!da || !db) return 0;
+    const char *ra = strrchr(a, '.');
+    const char *rb = strrchr(b, '.');
+    if (!ra || !rb) return 0;
+    const char *pa = ra;
+    while (pa > a && pa[-1] != '.') pa--;
+    const char *pb = rb;
+    while (pb > b && pb[-1] != '.') pb--;
+    return strcasecmp(pa, pb) == 0;
 }
 
 /* Fills info from a 2xx response's headers */
@@ -200,6 +217,8 @@ static void read_info(const char *hdrs, size_t len, http_info_t *info)
     }
     http_header(hdrs, len, "ETag", info->etag, sizeof(info->etag));
     http_header(hdrs, len, "Last-Modified", info->last_modified, sizeof(info->last_modified));
+    http_header(hdrs, len, "Content-Type", info->content_type, sizeof(info->content_type));
+    http_header(hdrs, len, "hx-redirect", info->hx_redirect, sizeof(info->hx_redirect));
     if (http_header(hdrs, len, "Content-Disposition", v, sizeof(v)))
         http_disposition_name(v, info->filename, sizeof(info->filename));
 }
@@ -247,7 +266,6 @@ typedef struct {
     char pad[32];
 } ca_list_t;
 int sceHttpsGetCaList(int http_ctx, ca_list_t *list);
-/* Three size_t and an int in the PS4 SDK; padded in case the PS5 struct grew */
 typedef struct {
     size_t pool_size, max_inuse, cur_inuse;
     int32_t reserved;
@@ -257,15 +275,11 @@ int sceHttpGetMemoryPoolStats(int http_ctx, pool_stats_t *st);
 int sceSslGetMemoryPoolStats(int ssl_ctx, pool_stats_t *st);
 int sceHttpsFreeCaList(int http_ctx, ca_list_t *list);
 
-/* Never sceHttpsDisableOption: on the console it does not return and takes the process with it
- * (PS5 13.60, spike, 1 Dec). Skipping verification is an SSL callback that accepts. */
-
 #include <sys/socket.h>
 
 #define HTTP_VER_1_1      2
 #define HEADER_OVERWRITE  0
 #define NET_POOL   (256 * 1024)
-/* The SSL pool used about 75 KB per connection (16 connections: 1.2 MB, PS5, 1 Dec); 64 need about 5 MB */
 #define SSL_POOL   (16 * 1024 * 1024)
 #define HTTP_POOL  (8 * 1024 * 1024)
 
@@ -282,16 +296,11 @@ static int g_roots = -1;
 static int g_roots_der_tried;
 static pthread_mutex_t g_roots_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* The receive buffer each connection asks for. The PS5 gives 64 KB, which held a connection near
- * 1 MB/s from a far server (Vikingfile, 13.60, 1 Dec), and grants at most 512 KB (ps5-patchdl
- * issue 17, 13.60, Oct). */
-#define RCVBUF_WANT  (512 * 1024)
+/* Ask for 1 MB receive buffer; if the kernel caps at 512 KB it grants the max it allows. */
+#define RCVBUF_WANT  (1024 * 1024)
 
 static int g_rcvbuf_logs;
 
-/* libSceHttp opens its sockets itself and how to reach them before connect is not known, so the
- * connected TCP sockets of this process get the larger buffer right after the request is sent.
- * Only the receive buffer of our own sockets is touched, and only upwards. */
 static void raise_rcvbuf(void)
 {
     int found = 0, raised = 0, before = 0, after = 0;
@@ -306,7 +315,10 @@ static void raise_rcvbuf(void)
         len = sizeof(cur);
         if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &cur, &len) != 0 || cur >= RCVBUF_WANT) continue;
         int want = RCVBUF_WANT;
-        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want)) != 0) {
+            want = 512 * 1024;
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+        }
         int now = 0;
         len = sizeof(now);
         getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &now, &len);
@@ -331,7 +343,6 @@ static int accept_any(int ssl_ctx, unsigned int verify_err, void *const certs[],
     return 0;
 }
 
-/* The certificates of the embedded PEM bundle, as PEM blocks or decoded to DER */
 typedef struct {
     ssl_data_t *items;
     const ssl_data_t **ptrs;
@@ -412,7 +423,6 @@ static int ca_list_count(void)
     return n;
 }
 
-/* Loads the roots as PEM or DER: all at once, or one by one when that is refused. Returns how many. */
 static int load_roots(int der)
 {
     cert_set_t s;
@@ -499,8 +509,9 @@ static void conn_free(http_conn_t *c)
     free(c);
 }
 
-/* One request, no redirects. NULL when there was no answer (info->error says why). */
-static http_conn_t *open_once(const char *url, const char *range, int insecure, http_info_t *info)
+static http_conn_t *open_once(const char *method, const char *url, const char *range, const char *post_body,
+                              const char *post_ctype, int insecure, const http_req_opts_t *opts, int send_creds,
+                              http_info_t *info)
 {
     http_conn_t *c = calloc(1, sizeof(*c));
     char host[256];
@@ -511,7 +522,8 @@ static http_conn_t *open_once(const char *url, const char *range, int insecure, 
     }
     url_host(url, host, sizeof(host));
     c->conn = c->req = -1;
-    c->tmpl = sceHttpCreateTemplate(g_http_ctx, USER_AGENT, HTTP_VER_1_1, 0);
+    const char *ua = (opts && opts->user_agent[0]) ? opts->user_agent : USER_AGENT;
+    c->tmpl = sceHttpCreateTemplate(g_http_ctx, ua, HTTP_VER_1_1, 0);
     if (c->tmpl < 0) {
         snprintf(info->error, sizeof(info->error), "the HTTP library refused a new request (0x%08x)", (unsigned)c->tmpl);
         free(c);
@@ -522,7 +534,6 @@ static http_conn_t *open_once(const char *url, const char *range, int insecure, 
     sceHttpSetSendTimeOut(c->tmpl, 20 * 1000000);
     sceHttpSetRecvTimeOut(c->tmpl, 30 * 1000000);
     sceHttpSetAutoRedirect(c->tmpl, 0);
-    /* GitHub's answers were "header too large" (0x80431073) with the default (PS5, spike, 1 Dec) */
     sceHttpSetResponseHeaderMaxSize(c->tmpl, HDR_MAX);
     if (insecure) sceHttpsSetSslCallback(c->tmpl, accept_any, NULL);
     c->conn = sceHttpCreateConnectionWithURL(c->tmpl, url, 1);
@@ -531,14 +542,24 @@ static http_conn_t *open_once(const char *url, const char *range, int insecure, 
         conn_free(c);
         return NULL;
     }
-    c->req = sceHttpCreateRequestWithURL2(c->conn, "GET", url, 0);
+    size_t body_len = post_body ? strlen(post_body) : 0;
+    c->req = sceHttpCreateRequestWithURL2(c->conn, method, url, (uint64_t)body_len);
     if (c->req < 0) {
         snprintf(info->error, sizeof(info->error), "the HTTP library refused the request (0x%08x)", (unsigned)c->req);
         conn_free(c);
         return NULL;
     }
+    sceHttpAddRequestHeader(c->req, "Accept", "*/*", HEADER_OVERWRITE);
     if (range) sceHttpAddRequestHeader(c->req, "Range", range, HEADER_OVERWRITE);
-    r = sceHttpSendRequest(c->req, NULL, 0);
+    if (post_ctype && post_ctype[0]) sceHttpAddRequestHeader(c->req, "Content-Type", post_ctype, HEADER_OVERWRITE);
+    if (opts) {
+        if (opts->referer[0]) sceHttpAddRequestHeader(c->req, "Referer", opts->referer, HEADER_OVERWRITE);
+        if (send_creds && opts->cookie[0]) sceHttpAddRequestHeader(c->req, "Cookie", opts->cookie, HEADER_OVERWRITE);
+        if (send_creds && opts->auth[0]) sceHttpAddRequestHeader(c->req, "Authorization", opts->auth, HEADER_OVERWRITE);
+        if (opts->extra_name[0] && opts->extra_val[0])
+            sceHttpAddRequestHeader(c->req, opts->extra_name, opts->extra_val, HEADER_OVERWRITE);
+    }
+    r = sceHttpSendRequest(c->req, body_len ? post_body : NULL, body_len);
     if (r < 0) {
         int ssl_err = 0;
         uint32_t detail = 0;
@@ -588,7 +609,6 @@ void http_close(http_conn_t *c)
     if (c) conn_free(c);
 }
 
-/* A certificate failure with PEM roots loaded: the DER form is loaded once and the request retried */
 static int retry_with_der(void)
 {
     int again = 0;
@@ -614,11 +634,11 @@ static int retry_with_der(void)
 struct http_conn {
     int fd;
     int status;
-    char *buf;           /* headers, then the body bytes read with them */
-    size_t hdr_len;      /* header block length in buf */
+    char *buf;
+    size_t hdr_len;
     const char *hdrs;
     size_t body_off, body_len;
-    long long remaining; /* body bytes still to read, -1 until the server closes */
+    long long remaining;
 };
 
 int http_init(void)
@@ -642,9 +662,11 @@ static void conn_free(http_conn_t *c)
     free(c);
 }
 
-static http_conn_t *open_once(const char *url, const char *range, int insecure, http_info_t *info)
+static http_conn_t *open_once(const char *method, const char *url, const char *range, const char *post_body,
+                              const char *post_ctype, int insecure, const http_req_opts_t *opts, int send_creds,
+                              http_info_t *info)
 {
-    char host[256], port[8] = "80", req[HTTP_URL_MAX + 512];
+    char host[256], port[8] = "80";
     (void)insecure;
     if (strncmp(url, "http://", 7) != 0) {
         snprintf(info->error, sizeof(info->error), "the PC build speaks plain HTTP only");
@@ -677,10 +699,38 @@ static http_conn_t *open_once(const char *url, const char *range, int insecure, 
         return NULL;
     }
     freeaddrinfo(ai);
-    int n = snprintf(req, sizeof(req), "GET %s%s HTTP/1.1\r\nHost: %.*s\r\nUser-Agent: %s\r\n%s%s%sConnection: close\r\n\r\n",
-                     *path == '/' ? "" : "/", path, (int)hl, h, USER_AGENT, range ? "Range: " : "", range ? range : "",
-                     range ? "\r\n" : "");
-    if (send(fd, req, (size_t)n, 0) != n) {
+
+    size_t body_len = post_body ? strlen(post_body) : 0;
+    size_t req_cap = HTTP_URL_MAX + 3072 + body_len;
+    char *req = malloc(req_cap);
+    if (!req) {
+        close(fd);
+        snprintf(info->error, sizeof(info->error), "out of memory");
+        return NULL;
+    }
+    const char *ua = (opts && opts->user_agent[0]) ? opts->user_agent : USER_AGENT;
+    int n = snprintf(req, req_cap, "%s %s%s HTTP/1.1\r\nHost: %.*s\r\nUser-Agent: %s\r\nAccept: */*\r\n", method,
+                     *path == '/' ? "" : "/", path, (int)hl, h, ua);
+    if (range) n += snprintf(req + n, req_cap - (size_t)n, "Range: %s\r\n", range);
+    if (post_ctype && post_ctype[0])
+        n += snprintf(req + n, req_cap - (size_t)n, "Content-Type: %s\r\n", post_ctype);
+    if (body_len > 0) n += snprintf(req + n, req_cap - (size_t)n, "Content-Length: %zu\r\n", body_len);
+    if (opts) {
+        if (opts->referer[0]) n += snprintf(req + n, req_cap - (size_t)n, "Referer: %s\r\n", opts->referer);
+        if (send_creds && opts->cookie[0]) n += snprintf(req + n, req_cap - (size_t)n, "Cookie: %s\r\n", opts->cookie);
+        if (send_creds && opts->auth[0])
+            n += snprintf(req + n, req_cap - (size_t)n, "Authorization: %s\r\n", opts->auth);
+        if (opts->extra_name[0] && opts->extra_val[0])
+            n += snprintf(req + n, req_cap - (size_t)n, "%s: %s\r\n", opts->extra_name, opts->extra_val);
+    }
+    n += snprintf(req + n, req_cap - (size_t)n, "Connection: close\r\n\r\n");
+    if (body_len > 0) {
+        memcpy(req + n, post_body, body_len);
+        n += (int)body_len;
+    }
+    ssize_t sent = send(fd, req, (size_t)n, 0);
+    free(req);
+    if (sent != n) {
         snprintf(info->error, sizeof(info->error), "%s: send failed", host);
         close(fd);
         return NULL;
@@ -756,10 +806,11 @@ static int retry_with_der(void)
 
 /* ---------------------------------------------------------------- redirects (both builds) */
 
-http_conn_t *http_get(const char *url, long long start, long long end, int insecure, http_info_t *info,
-                      char *final_url, size_t final_n)
+static http_conn_t *request_follow(const char *method, const char *url, long long start, long long end,
+                                   const char *post_body, const char *post_ctype, int insecure,
+                                   const http_req_opts_t *opts, http_info_t *info, char *final_url, size_t final_n)
 {
-    char range[64], where[256];
+    char range[64], where[256], orig_host[256], cur_host[256];
     char *cur = malloc(3 * HTTP_URL_MAX), *next = cur + HTTP_URL_MAX, *loc = next + HTTP_URL_MAX;
     http_conn_t *c = NULL;
     memset(info, 0, sizeof(*info));
@@ -773,13 +824,20 @@ http_conn_t *http_get(const char *url, long long start, long long end, int insec
         else snprintf(range, sizeof(range), "bytes=%lld-", start);
     }
     snprintf(cur, HTTP_URL_MAX, "%s", url);
+    url_host(url, orig_host, sizeof(orig_host));
+    const char *cur_method = method;
+    const char *cur_body = post_body;
+    const char *cur_ctype = post_ctype;
     int retried = 0, hop = 0;
     for (;;) {
         if (hop++ > MAX_HOPS) {
             snprintf(info->error, sizeof(info->error), "more than %d redirects", MAX_HOPS);
             break;
         }
-        c = open_once(cur, start >= 0 ? range : NULL, insecure, info);
+        url_host(cur, cur_host, sizeof(cur_host));
+        int send_creds = same_site_host(orig_host, cur_host);
+        c = open_once(cur_method, cur, start >= 0 ? range : NULL, cur_body, cur_ctype, insecure, opts, send_creds,
+                      info);
         if (!c) {
             if (info->cert_error && !insecure && !retried && retry_with_der()) {
                 retried = 1;
@@ -800,20 +858,59 @@ http_conn_t *http_get(const char *url, long long start, long long end, int insec
             }
             http_url_for_log(next, where, sizeof(where));
             log_line("http: %d redirect to %s", info->status, where);
-            memmove(cur, next, HTTP_URL_MAX);
+            snprintf(cur, HTTP_URL_MAX, "%s", next);
+            if (info->status == 301 || info->status == 302 || info->status == 303) {
+                cur_method = "GET";
+                cur_body = NULL;
+                cur_ctype = NULL;
+            }
             continue;
         }
-        if (c->status < 200 || c->status >= 300) {
-            url_host(cur, where, sizeof(where));
-            snprintf(info->error, sizeof(info->error), "%s answered HTTP %d", where, c->status);
-            http_close(c);
-            c = NULL;
-            break;
+        if (c->status >= 200 && c->status < 300) {
+            read_info(c->hdrs, c->hdr_len, info);
+            if (final_url && final_n) snprintf(final_url, final_n, "%s", cur);
+            free(cur);
+            return c;
         }
-        read_info(c->hdrs, c->hdr_len, info);
-        if (final_url) snprintf(final_url, final_n, "%s", cur);
+        char host[256];
+        url_host(cur, host, sizeof(host));
+        snprintf(info->error, sizeof(info->error), "%s answered HTTP %d", host, c->status);
+        http_close(c);
+        c = NULL;
         break;
     }
     free(cur);
-    return c;
+    return NULL;
+}
+
+http_conn_t *http_get_ex(const char *url, long long start, long long end, int insecure, const http_req_opts_t *opts,
+                         http_info_t *info, char *final_url, size_t final_n)
+{
+    return request_follow("GET", url, start, end, NULL, NULL, insecure, opts, info, final_url, final_n);
+}
+
+http_conn_t *http_get(const char *url, long long start, long long end, int insecure, http_info_t *info,
+                      char *final_url, size_t final_n)
+{
+    return http_get_ex(url, start, end, insecure, NULL, info, final_url, final_n);
+}
+
+int http_fetch_small(const char *method, const char *url, const char *post_body, const char *post_ctype,
+                     int insecure, const http_req_opts_t *opts, http_info_t *info, char *out_buf, size_t out_cap,
+                     char *final_url, size_t final_n)
+{
+    if (!out_buf || out_cap == 0) return -1;
+    out_buf[0] = 0;
+    http_conn_t *c = request_follow(method, url, -1, -1, post_body, post_ctype, insecure, opts, info, final_url,
+                                    final_n);
+    if (!c) return -1;
+    size_t got = 0;
+    while (got + 1 < out_cap) {
+        int r = http_read(c, out_buf + got, out_cap - 1 - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    out_buf[got] = 0;
+    http_close(c);
+    return (int)got;
 }

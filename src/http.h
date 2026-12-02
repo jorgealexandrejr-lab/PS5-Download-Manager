@@ -3,11 +3,22 @@
 
 #include <stddef.h>
 
-#define HTTP_URL_MAX 4096
+#define HTTP_URL_MAX    4096
+#define HTTP_HDR_VAL    1024
 
 typedef struct http_conn http_conn_t;
 
-/* What a GET answered */
+/* Optional custom request headers for sites needing Referer, Cookie, Authorization or User-Agent. */
+typedef struct {
+    char referer[512];
+    char cookie[HTTP_HDR_VAL];
+    char auth[512];
+    char user_agent[256];
+    char extra_name[64];
+    char extra_val[256];
+} http_req_opts_t;
+
+/* What a GET/POST answered */
 typedef struct {
     int status;              /* the final HTTP status, 0 when there was no answer */
     long long length;        /* Content-Length, -1 when not sent */
@@ -16,6 +27,8 @@ typedef struct {
     char etag[128];
     char last_modified[64];
     char filename[256];      /* from Content-Disposition, "" when not sent */
+    char content_type[128];  /* from Content-Type, "" when not sent */
+    char hx_redirect[1024];  /* from hx-redirect (Buzzheavier), "" when not sent */
     int cert_error;          /* the server's certificate was not trusted */
     char error[192];         /* why it failed, without the URL */
 } http_info_t;
@@ -31,6 +44,16 @@ int http_roots_loaded(void);
  * response when the status is 2xx, otherwise NULL with info->status and info->error set. */
 http_conn_t *http_get(const char *url, long long start, long long end, int insecure, http_info_t *info,
                       char *final_url, size_t final_n);
+
+/* Like http_get, with optional custom headers (opts may be NULL). */
+http_conn_t *http_get_ex(const char *url, long long start, long long end, int insecure, const http_req_opts_t *opts,
+                         http_info_t *info, char *final_url, size_t final_n);
+
+/* Small GET/POST helper for resolvers: reads up to out_cap - 1 body bytes into out_buf (NUL-terminated).
+ * Returns bytes read (>= 0) on 2xx, or -1 on error. */
+int http_fetch_small(const char *method, const char *url, const char *post_body, const char *post_ctype,
+                     int insecure, const http_req_opts_t *opts, http_info_t *info, char *out_buf, size_t out_cap,
+                     char *final_url, size_t final_n);
 
 /* Reads body bytes. Returns how many, 0 at the end of the body, or -1 on an error. */
 int http_read(http_conn_t *c, void *buf, size_t n);
